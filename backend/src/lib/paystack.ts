@@ -62,6 +62,27 @@ export interface SubaccountInput {
   primary_contact_email?: string;
 }
 
+export interface InitializeInput {
+  email: string;
+  /** minor units */
+  amount: bigint;
+  currency: string;
+  reference: string;
+  callback_url: string;
+  /** where Paystack's "Cancel payment" goes */
+  cancel_url: string;
+  subaccount: string;
+  /** PennyVault's cut, minor units */
+  transaction_charge: bigint;
+  metadata: Record<string, unknown>;
+}
+
+export interface Initialized {
+  authorization_url: string;
+  access_code: string;
+  reference: string;
+}
+
 // ---------------------------------------------------------------- real calls
 
 const real = {
@@ -81,6 +102,27 @@ const real = {
 
   updateSubaccount: async (mode: Mode, code: string, input: Partial<SubaccountInput>) =>
     (await request<{ subaccount_code: string }>(mode, 'PUT', `/subaccount/${encodeURIComponent(code)}`, input)).data,
+
+  /**
+   * Start a card payment. The store's subaccount receives the money and pays Paystack's fee
+   * (bearer: subaccount); PennyVault's cut is the transaction_charge. Card only, so the
+   * authorization can be reused for the monthly payments.
+   */
+  initialize: async (mode: Mode, input: InitializeInput) =>
+    (
+      await request<Initialized>(mode, 'POST', '/transaction/initialize', {
+        email: input.email,
+        amount: input.amount.toString(),
+        currency: input.currency,
+        reference: input.reference,
+        callback_url: input.callback_url,
+        subaccount: input.subaccount,
+        transaction_charge: Number(input.transaction_charge),
+        bearer: 'subaccount',
+        channels: ['card'],
+        metadata: { ...input.metadata, cancel_action: input.cancel_url },
+      })
+    ).data,
 };
 
 // ---------------------------------------------------------------- mock (PAYSTACK_MOCK=true, development only)
@@ -116,6 +158,19 @@ const mock: typeof real = {
     return { subaccount_code: `ACCT_mock${randomString(10).toLowerCase()}` };
   },
   updateSubaccount: async (_mode, code) => ({ subaccount_code: code }),
+  // A local "pay" page stands in for Paystack's checkout (frontend /sandbox/mock-pay).
+  initialize: async (_mode, input) => {
+    const page = new URL(`/sandbox/mock-pay/${encodeURIComponent(input.reference)}`, config.CHECKOUT_URL);
+    page.search = new URLSearchParams({
+      amount: input.amount.toString(),
+      currency: input.currency,
+      email: input.email,
+      back: input.callback_url,
+      cancel: input.cancel_url,
+    }).toString();
+    logger.info({ reference: input.reference, amount: input.amount.toString() }, '💳 [MOCK] Paystack payment started');
+    return { authorization_url: page.toString(), access_code: `mock_${input.reference}`, reference: input.reference };
+  },
 };
 
 export const paystack = config.PAYSTACK_MOCK ? mock : real;

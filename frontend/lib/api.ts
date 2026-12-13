@@ -27,7 +27,7 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+export async function api<T>(path: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<T> {
   const method = init.method ?? (init.body === undefined ? "GET" : "POST");
   let res: Response;
   try {
@@ -35,7 +35,7 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
       method,
       credentials: "same-origin",
       // The API only accepts JSON for writes (its CSRF protection), so always send the header and a body.
-      headers: method === "GET" ? undefined : { "Content-Type": "application/json" },
+      headers: method === "GET" ? init.headers : { "Content-Type": "application/json", ...init.headers },
       body: method === "GET" ? undefined : JSON.stringify(init.body ?? {}),
     });
   } catch {

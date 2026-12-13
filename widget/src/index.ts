@@ -248,7 +248,8 @@ interface Mount {
       // the checkout loaded and shows its own close button: hide our fallback one
       if (type === 'pv:ready') overlay?.querySelector<HTMLElement>('[data-pv-close]')?.style.setProperty('display', 'none');
       if (type === 'pv:success') window.dispatchEvent(new CustomEvent('pennyvault:success', { detail: e.data }));
-      if (type === 'pv:close' || type === 'pv:success') closeOverlay();
+      // On success the checkout shows its own "all set" screen; the buyer closes it from there.
+      if (type === 'pv:close') closeOverlay();
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') closeOverlay();

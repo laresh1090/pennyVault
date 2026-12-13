@@ -170,11 +170,12 @@ checkoutRouter.get('/sessions/:id', async (req, res) => {
     include: { merchant: { include: { rules: true } }, product: true },
   });
   if (!s || !s.merchant.rules) throw notFound('Checkout');
-  const expired = s.status === 'EXPIRED' || (s.status === 'OPEN' && s.expiresAt < new Date());
+  const expired = s.status === 'EXPIRED' || ((s.status === 'OPEN' || s.status === 'VERIFIED') && s.expiresAt < new Date());
   const rules = rulesForItem(s.merchant.rules, s.product?.planOptions ?? null);
   const quotes = expired ? [] : quoteAll({ rules, fees: { pvFeeBps: s.merchant.pvFeeBps, pvFeeCapKobo: s.merchant.pvFeeCapKobo }, currency: s.currency }, s.priceKobo);
   const tenure = z.coerce.number().int().optional().parse(req.query.tenure);
-  const chosen = quotes.find((q) => q.tenure === tenure) ?? quotes[0];
+  // An explicit ?tenure wins; otherwise the plan the buyer already picked, then the shortest.
+  const chosen = quotes.find((q) => q.tenure === (tenure ?? s.tenure)) ?? quotes[0];
   const agreement = chosen
     ? buildAgreement({
         store: { businessName: s.merchant.businessName, supportEmail: s.merchant.supportEmail, email: s.merchant.email },

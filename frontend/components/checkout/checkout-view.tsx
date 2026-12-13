@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import { api, ApiError, type Agreement, type Minor } from "@/lib/api";
 import { moneyExact } from "@/lib/money";
 import AgreementView from "./agreement-view";
@@ -9,9 +9,10 @@ import AgreementView from "./agreement-view";
 /*
  * The buyer's checkout, opened by the widget (overlay on the shop, or a new tab on phones).
  * Two short steps, so it fits without scrolling:
- *   1. Choose a plan   (all payment dates in a pop-up)
- *   2. Review & agree  (the key terms, consent; the full agreement in a pop-up)
- * Verifying the buyer and paying the first installment come next (M4).
+ *   1. Choose a plan            (all payment dates in a pop-up)
+ *   2. Your details and agree   (key terms, consent; the full agreement in a pop-up)
+ * "Agree and pay" emails a 6-digit code (pop-up), then opens Paystack for the first payment.
+ * Paystack sends the buyer back here with ?reference=..., and we wait for the plan.
  */
 
 interface PlanView {
@@ -25,11 +26,12 @@ interface PlanView {
 }
 
 type ReleasePolicy = "ON_FIRST_PAYMENT" | "ON_FULL_PAYMENT" | "MERCHANT_DECIDES";
+type Status = "OPEN" | "VERIFIED" | "PAYMENT_PENDING" | "COMPLETED" | "EXPIRED";
 
 interface CheckoutData {
   session: {
     id: string;
-    status: "OPEN" | "VERIFIED" | "PAYMENT_PENDING" | "COMPLETED" | "EXPIRED";
+    status: Status;
     mode: "test" | "live";
     itemName: string;
     itemImageUrl: string | null;
@@ -53,7 +55,28 @@ interface CheckoutData {
   agreement: Agreement | null;
 }
 
-const STEP_TITLES = ["Choose your plan", "Review and agree"] as const;
+interface Details {
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone: string;
+}
+
+interface CodeSent {
+  sentTo: string;
+  resendAfter: number;
+  testCode?: string;
+}
+
+interface PayStarted {
+  reference: string;
+  authorizationUrl: string;
+  accessCode: string;
+  mock: boolean;
+}
+
+const STEP_TITLES = ["Choose your plan", "Your details"] as const;
+const EMPTY: Details = { firstName: "", lastName: "", email: "", phone: "" };
 
 function safeOrigin(url: string): string | null {
   try {
@@ -74,16 +97,71 @@ const RELEASE: Record<ReleasePolicy, string> = {
   MERCHANT_DECIDES: "The store will tell you when you can collect the item.",
 };
 
+// What this tab remembers about the checkout, so a refresh or a return from Paystack picks up
+// where the buyer was. Kept per tab (sessionStorage), never sent anywhere but our API.
+interface Saved {
+  details?: Details;
+  token?: string;
+  tokenEmail?: string;
+}
+const storeKey = (id: string) => `pv:checkout:${id}`;
+function readSaved(id: string): Saved {
+  try {
+    return JSON.parse(sessionStorage.getItem(storeKey(id)) ?? "{}") as Saved;
+  } catch {
+    return {};
+  }
+}
+function writeSaved(id: string, patch: Saved) {
+  try {
+    sessionStorage.setItem(storeKey(id), JSON.stringify({ ...readSaved(id), ...patch }));
+  } catch {
+    /* private mode: the buyer just types again */
+  }
+}
+
+function checkDetails(d: Details): Partial<Record<keyof Details, string>> {
+  const e: Partial<Record<keyof Details, string>> = {};
+  if (!d.firstName.trim()) e.firstName = "Enter your first name";
+  if (!d.lastName.trim()) e.lastName = "Enter your last name";
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(d.email.trim())) e.email = "Enter a valid email";
+  if (d.phone.replace(/\D/g, "").length < 10) e.phone = "Enter a valid phone number";
+  return e;
+}
+
+/** Paystack's own payment pop-up (inline v2), loaded only when needed. */
+interface PaystackPopup {
+  resumeTransaction(accessCode: string, callbacks: { onSuccess?: (t: { reference: string }) => void; onCancel?: () => void; onError?: (e: unknown) => void }): void;
+}
+function loadPaystack(): Promise<new () => PaystackPopup> {
+  const w = window as unknown as { PaystackPop?: new () => PaystackPopup };
+  if (w.PaystackPop) return Promise.resolve(w.PaystackPop);
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = "https://js.paystack.co/v2/inline.js";
+    s.async = true;
+    s.onload = () => (w.PaystackPop ? resolve(w.PaystackPop) : reject(new Error("Paystack did not load")));
+    s.onerror = () => reject(new Error("Paystack did not load"));
+    document.head.appendChild(s);
+  });
+}
+
 export default function CheckoutView() {
   const { id } = useParams<{ id: string }>();
+  const search = useSearchParams();
   const [data, setData] = useState<CheckoutData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tenure, setTenure] = useState<number | null>(null);
   const [step, setStep] = useState<0 | 1>(0);
+  const [details, setDetails] = useState<Details>(EMPTY);
+  const [fieldErrors, setFieldErrors] = useState<Partial<Record<keyof Details, string>>>({});
   const [agreed, setAgreed] = useState(false);
   const [popup, setPopup] = useState<"schedule" | "agreement" | null>(null);
   const [loadingPlan, setLoadingPlan] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [codeSent, setCodeSent] = useState<CodeSent | null>(null);
+  const [phase, setPhase] = useState<"checkout" | "confirming" | "done">("checkout");
   const [framed, setFramed] = useState(false);
   const headingRef = useRef<HTMLDivElement>(null);
 
@@ -95,11 +173,22 @@ export default function CheckoutView() {
     if (inFrame) document.documentElement.classList.add("pv-in-frame");
   }, []);
 
-  // Tell the widget the checkout is up (it then hides its own fallback close button).
-  const returnOrigin = data?.session.returnUrl ? safeOrigin(data.session.returnUrl) : null;
+  // Details typed earlier in this tab (refresh, or back from the payment page).
   useEffect(() => {
-    if (framed && returnOrigin) window.parent.postMessage({ type: "pv:ready" }, returnOrigin);
-  }, [framed, returnOrigin]);
+    const saved = readSaved(id);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- sessionStorage is browser-only
+    if (saved.details) setDetails(saved.details);
+  }, [id]);
+
+  const returnOrigin = data?.session.returnUrl ? safeOrigin(data.session.returnUrl) : null;
+  const tell = useCallback(
+    (type: string, extra: object = {}) => {
+      if (framed && returnOrigin) window.parent.postMessage({ type, ...extra }, returnOrigin);
+    },
+    [framed, returnOrigin],
+  );
+  // Tell the widget the checkout is up (it then hides its own fallback close button).
+  useEffect(() => tell("pv:ready"), [tell]);
 
   const load = useCallback(
     async (t?: number) => {
@@ -108,8 +197,10 @@ export default function CheckoutView() {
         setData(res);
         setTenure(res.tenure);
         setError(null);
+        return res;
       } catch (e) {
         setError((e as ApiError).status === 404 ? "This checkout link isn't valid." : (e as ApiError).message);
+        return null;
       } finally {
         setLoadingPlan(false);
       }
@@ -117,10 +208,46 @@ export default function CheckoutView() {
     [id],
   );
 
+  // First load, and where to resume: back from Paystack, payment cancelled, or already paid.
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- first load
-    void load();
-  }, [load]);
+    void (async () => {
+      const res = await load();
+      if (!res) return;
+      if (res.session.status === "COMPLETED") setPhase("done");
+      else if (search.get("reference") || search.get("trxref")) setPhase("confirming");
+      else if (res.session.status === "PAYMENT_PENDING" || res.session.status === "VERIFIED") {
+        setStep(1);
+        if (search.get("payment") === "cancelled") setNotice("Payment was cancelled. You can try again.");
+      }
+    })();
+  }, [load, search]);
+
+  // After paying: wait for the plan to be set up.
+  useEffect(() => {
+    if (phase !== "confirming") return;
+    let stop = false;
+    const tick = async () => {
+      try {
+        const st = await api<{ status: Status }>(`/v1/checkout/sessions/${encodeURIComponent(id)}/status`);
+        if (st.status === "COMPLETED") {
+          setPhase("done");
+          return;
+        }
+      } catch {
+        /* keep waiting */
+      }
+      if (!stop) timer = window.setTimeout(tick, 3000);
+    };
+    let timer = window.setTimeout(tick, 1500);
+    return () => {
+      stop = true;
+      window.clearTimeout(timer);
+    };
+  }, [phase, id]);
+
+  useEffect(() => {
+    if (phase === "done") tell("pv:success");
+  }, [phase, tell]);
 
   // Announce the new step to screen readers.
   useEffect(() => {
@@ -143,13 +270,116 @@ export default function CheckoutView() {
     else window.history.back();
   };
 
+  const setField = (k: keyof Details, v: string) => {
+    setDetails((d) => ({ ...d, [k]: v }));
+    setFieldErrors((e) => ({ ...e, [k]: undefined }));
+  };
+
+  /** Errors the buyer can act on, in plain words; a closed checkout reloads into its own screen. */
+  const fail = async (e: unknown) => {
+    const err = e as ApiError;
+    if (err.status === 410 || err.status === 423) {
+      setCodeSent(null);
+      setNotice(null);
+      await load();
+      setError(err.message);
+      return;
+    }
+    if (err.code === "agreement_changed" || err.code === "plan_unavailable") {
+      setCodeSent(null);
+      setAgreed(false);
+      setStep(0);
+      await load();
+    }
+    if (err.code === "invalid_input") {
+      const fe = err.fieldErrors as Partial<Record<keyof Details, string>>;
+      if (Object.keys(fe).length) {
+        setFieldErrors(fe);
+        return;
+      }
+    }
+    setNotice(err.message);
+  };
+
+  /** Send the buyer to pay: Paystack's pop-up when we can, otherwise its page (or the test page). */
+  const pay = async (token: string) => {
+    if (!data?.agreement) return;
+    const started = await api<PayStarted>(`/v1/checkout/sessions/${encodeURIComponent(id)}/pay`, {
+      body: { agreementHash: data.agreement.hash, autopay: true },
+      headers: { "X-Checkout-Token": token },
+    });
+    if (started.mock || !started.accessCode) {
+      window.location.href = started.authorizationUrl;
+      return;
+    }
+    try {
+      const Pop = await loadPaystack();
+      new Pop().resumeTransaction(started.accessCode, {
+        onSuccess: () => setPhase("confirming"),
+        onCancel: () => {
+          setBusy(false);
+          setNotice("Payment was cancelled. You can try again.");
+        },
+      });
+    } catch {
+      window.location.href = started.authorizationUrl;
+    }
+  };
+
+  const agreeAndPay = async () => {
+    if (!data?.agreement || !tenure) return;
+    const errs = checkDetails(details);
+    setFieldErrors(errs);
+    if (Object.keys(errs).length) return;
+    setNotice(null);
+    setBusy(true);
+    const clean: Details = { firstName: details.firstName.trim(), lastName: details.lastName.trim(), email: details.email.trim().toLowerCase(), phone: details.phone.trim() };
+    writeSaved(id, { details: clean });
+    try {
+      // Already confirmed this email in this tab (e.g. coming back from a cancelled payment)?
+      const saved = readSaved(id);
+      if (saved.token && saved.tokenEmail === clean.email && (data.session.status === "VERIFIED" || data.session.status === "PAYMENT_PENDING")) {
+        try {
+          await pay(saved.token);
+          return;
+        } catch (e) {
+          if ((e as ApiError).code !== "not_verified") throw e;
+        }
+      }
+      const sent = await api<CodeSent>(`/v1/checkout/sessions/${encodeURIComponent(id)}/start`, {
+        body: { tenure, agreementHash: data.agreement.hash, ...clean },
+      });
+      setCodeSent(sent);
+      setBusy(false);
+    } catch (e) {
+      setBusy(false);
+      await fail(e);
+    }
+  };
+
+  const verify = async (code: string) => {
+    const res = await api<{ token: string }>(`/v1/checkout/sessions/${encodeURIComponent(id)}/verify`, { body: { code } });
+    writeSaved(id, { token: res.token, tokenEmail: details.email.trim().toLowerCase() });
+    await pay(res.token);
+  };
+
+  const resend = async () => {
+    const sent = await api<CodeSent>(`/v1/checkout/sessions/${encodeURIComponent(id)}/resend`, { body: {} });
+    setCodeSent(sent);
+  };
+
   if (error) {
     return (
-      <Shell onClose={close}>
+      <Shell onClose={close} store={data?.store.name}>
         <div className="pv-co-state">
-          <i className="fa-regular fa-link-slash"></i>
-          <h3>Checkout not found</h3>
+          <i className="fa-regular fa-circle-exclamation"></i>
+          <h3>This checkout can&apos;t continue</h3>
           <p>{error}</p>
+          {data && (
+            <button type="button" className="btn-main" onClick={close}>
+              Back to {data.store.name}
+            </button>
+          )}
         </div>
       </Shell>
     );
@@ -170,6 +400,35 @@ export default function CheckoutView() {
   const plan = data.plans.find((p) => p.tenure === tenure) ?? null;
   const test = s.mode === "test";
 
+  if (phase === "done") {
+    return (
+      <Shell onClose={close} store={store.name} test={test}>
+        <div className="pv-co-state">
+          <i className="fa-regular fa-circle-check"></i>
+          <h3>You&apos;re all set</h3>
+          <p>
+            Your plan for {s.itemName} is active. We&apos;ve emailed your receipt and payment dates{details.email ? ` to ${details.email}` : ""}.
+          </p>
+          <button type="button" className="btn-main" onClick={close}>
+            Back to {store.name}
+          </button>
+        </div>
+      </Shell>
+    );
+  }
+
+  if (phase === "confirming") {
+    return (
+      <Shell onClose={close} store={store.name} test={test}>
+        <div className="pv-co-state">
+          <i className="fa-regular fa-spinner fa-spin"></i>
+          <h3>Confirming your payment</h3>
+          <p>This usually takes a few seconds. You&apos;ll also get an email once your plan is set up, so it&apos;s safe to close this page.</p>
+        </div>
+      </Shell>
+    );
+  }
+
   if (s.status === "EXPIRED" || !data.plans.length || !plan) {
     return (
       <Shell onClose={close} store={store.name} test={test}>
@@ -184,7 +443,6 @@ export default function CheckoutView() {
   }
 
   const rest = plan.schedule.slice(1);
-  const first = rest[0];
   const last = rest[rest.length - 1];
   const longest = Math.max(...data.plans.map((p) => p.tenure));
 
@@ -198,7 +456,7 @@ export default function CheckoutView() {
       footer={
         <>
           {step === 1 && (
-            <button type="button" className="pv-co-back" onClick={() => setStep(0)} aria-label="Back to plans">
+            <button type="button" className="pv-co-back" onClick={() => setStep(0)} aria-label="Back to plans" disabled={busy}>
               <i className="fa-regular fa-arrow-left"></i>
             </button>
           )}
@@ -207,8 +465,8 @@ export default function CheckoutView() {
               Continue <i className="fa-regular fa-arrow-right ms-2"></i>
             </button>
           ) : (
-            <button type="button" className="btn-main pv-co-next-btn" disabled={!agreed || loadingPlan || !data.agreement} onClick={() => setSubmitted(true)}>
-              Agree and pay {m(plan.firstChargeKobo)}
+            <button type="button" className="btn-main pv-co-next-btn" disabled={!agreed || loadingPlan || busy || !data.agreement} onClick={() => void agreeAndPay()}>
+              {busy ? <i className="fa-regular fa-spinner fa-spin"></i> : `Agree and pay ${m(plan.firstChargeKobo)}`}
             </button>
           )}
         </>
@@ -273,35 +531,38 @@ export default function CheckoutView() {
 
       {step === 1 && (
         <>
-          <dl className="pv-co-sum">
+          <div className="pv-co-mini">
+            <Thumb src={s.itemImageUrl} small />
             <div>
-              <dt>Item</dt>
-              <dd>{s.itemName}</dd>
+              <b>{s.itemName}</b>
+              <span>
+                {plan.tenure} × {m(plan.monthlyChargeKobo)} · total {m(plan.customerTotalKobo)}
+              </span>
             </div>
-            <div>
-              <dt>Plan</dt>
-              <dd>
-                {plan.tenure} months · {m(plan.monthlyChargeKobo)}/mo
-              </dd>
+            <button type="button" className="pv-co-link inline ms-auto" onClick={() => setStep(0)}>
+              Change
+            </button>
+          </div>
+
+          {notice && (
+            <p className="pv-co-notice" role="alert">
+              <i className="fa-regular fa-circle-info"></i> {notice}
+            </p>
+          )}
+
+          <div className="pv-co-form">
+            <div className="pv-co-row">
+              <Field label="First name" name="given-name" value={details.firstName} error={fieldErrors.firstName} onChange={(v) => setField("firstName", v)} />
+              <Field label="Last name" name="family-name" value={details.lastName} error={fieldErrors.lastName} onChange={(v) => setField("lastName", v)} />
             </div>
-            <div>
-              <dt>Monthly from</dt>
-              <dd>{first ? shortDate(first.dueDate) : "None"}</dd>
-            </div>
-            <div>
-              <dt>Total ({pct(plan.markupBps)} added)</dt>
-              <dd>{m(plan.customerTotalKobo)}</dd>
-            </div>
-            <div className="total">
-              <dt>Pay today</dt>
-              <dd>{m(plan.firstChargeKobo)}</dd>
-            </div>
-          </dl>
+            <Field label="Email" name="email" type="email" value={details.email} error={fieldErrors.email} onChange={(v) => setField("email", v)} hint="We send a code here" />
+            <Field label="Phone" name="tel" type="tel" value={details.phone} error={fieldErrors.phone} onChange={(v) => setField("phone", v)} placeholder="0803 123 4567" />
+          </div>
 
           <ul className="pv-co-points">
             <li>
               <i className="fa-regular fa-arrows-rotate"></i>
-              <span>Monthly payments are charged automatically to the card you use today.</span>
+              <span>Monthly payments are charged automatically to the card you pay with today.</span>
             </li>
             <li>
               <i className="fa-regular fa-triangle-exclamation warn"></i>
@@ -336,32 +597,21 @@ export default function CheckoutView() {
               with {store.name} and allow the automatic payments.
             </span>
           </label>
-
         </>
       )}
 
-      {submitted && (
-        <Popup title="Next: confirm it's you, then pay" onClose={() => setSubmitted(false)}>
-          <ol className="pv-co-todo">
-            <li>
-              <span>1</span>
-              <div>
-                <b>Confirm your email or phone</b>
-                <small>A short code ties the plan to you.</small>
-              </div>
-            </li>
-            <li>
-              <span>2</span>
-              <div>
-                <b>Pay {m(plan.firstChargeKobo)} with Paystack</b>
-                <small>Your card is saved for the monthly payments.</small>
-              </div>
-            </li>
-          </ol>
-          <p className="pv-co-building">
-            <i className="fa-regular fa-person-digging"></i> These two steps are being built. This {test ? "test " : ""}checkout stops here.
-          </p>
-        </Popup>
+      {codeSent && (
+        <CodePopup
+          sent={codeSent}
+          test={test}
+          onClose={() => {
+            setCodeSent(null);
+            setBusy(false);
+          }}
+          onVerify={verify}
+          onResend={resend}
+          onFail={fail}
+        />
       )}
 
       {popup === "schedule" && (
@@ -404,15 +654,158 @@ export default function CheckoutView() {
   );
 }
 
-function Thumb({ src }: { src: string | null }) {
-  return src ? <img className="pv-co-thumb" src={src} alt="" /> : <span className="pv-co-thumb pv-co-ph"><i className="fa-regular fa-box"></i></span>;
+function Field({
+  label,
+  name,
+  value,
+  onChange,
+  error,
+  type = "text",
+  hint,
+  placeholder,
+}: {
+  label: string;
+  name: string;
+  value: string;
+  onChange: (v: string) => void;
+  error?: string;
+  type?: string;
+  hint?: string;
+  placeholder?: string;
+}) {
+  const fid = `pv-co-${name}`;
+  return (
+    <div className={`pv-co-field${error ? " bad" : ""}`}>
+      <label htmlFor={fid}>
+        {label}
+        {hint && !error && <small> · {hint}</small>}
+      </label>
+      <input
+        id={fid}
+        type={type}
+        autoComplete={name}
+        inputMode={type === "tel" ? "tel" : type === "email" ? "email" : undefined}
+        value={value}
+        placeholder={placeholder}
+        aria-invalid={Boolean(error)}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      {error && <small className="pv-co-err">{error}</small>}
+    </div>
+  );
+}
+
+/** The emailed code: 6 digits, a resend timer, and the code itself in test mode. */
+function CodePopup({
+  sent,
+  test,
+  onClose,
+  onVerify,
+  onResend,
+  onFail,
+}: {
+  sent: CodeSent;
+  test: boolean;
+  onClose: () => void;
+  onVerify: (code: string) => Promise<void>;
+  onResend: () => Promise<void>;
+  onFail: (e: unknown) => Promise<void>;
+}) {
+  const [code, setCode] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [wait, setWait] = useState(sent.resendAfter);
+  const input = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- a new code restarts the timer
+    setWait(sent.resendAfter);
+    const t = window.setInterval(() => setWait((w) => (w > 0 ? w - 1 : 0)), 1000);
+    return () => window.clearInterval(t);
+  }, [sent]);
+
+  const submit = async (value = code) => {
+    if (value.length !== 6 || busy) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      await onVerify(value);
+    } catch (e) {
+      const ae = e as ApiError;
+      setBusy(false);
+      setCode("");
+      // back to the box for another try (after React re-enables it)
+      window.setTimeout(() => input.current?.focus(), 0);
+      if (ae.code === "code_wrong" || ae.code === "code_expired") setErr(ae.message);
+      else await onFail(e);
+    }
+  };
+
+  return (
+    <Popup title="Check your email" onClose={onClose}>
+      <p className="pv-co-code-lead">
+        We sent a 6-digit code to <b>{sent.sentTo}</b>. Enter it to confirm it&apos;s you.
+      </p>
+      <input
+        ref={input}
+        className={`pv-co-code${err ? " bad" : ""}`}
+        inputMode="numeric"
+        autoComplete="one-time-code"
+        maxLength={6}
+        aria-label="6-digit code"
+        value={code}
+        disabled={busy}
+        autoFocus
+        onChange={(e) => {
+          const v = e.target.value.replace(/\D/g, "").slice(0, 6);
+          setCode(v);
+          setErr(null);
+          if (v.length === 6) void submit(v);
+        }}
+      />
+      {err && <p className="pv-co-err center">{err}</p>}
+      {test && sent.testCode && (
+        <p className="pv-co-testcode">
+          Test mode: your code is <b>{sent.testCode}</b>
+        </p>
+      )}
+      <button type="button" className="btn-main w-100 pv-co-code-btn" disabled={code.length !== 6 || busy} onClick={() => void submit()}>
+        {busy ? <i className="fa-regular fa-spinner fa-spin"></i> : "Confirm and pay"}
+      </button>
+      <p className="pv-co-resend">
+        {wait > 0 ? (
+          <>Didn&apos;t get it? Send again in {wait}s</>
+        ) : (
+          <button
+            type="button"
+            className="pv-co-link inline"
+            onClick={async () => {
+              setErr(null);
+              try {
+                await onResend();
+              } catch (e) {
+                setErr((e as ApiError).message);
+              }
+            }}
+          >
+            Send a new code
+          </button>
+        )}
+      </p>
+    </Popup>
+  );
+}
+
+function Thumb({ src, small }: { src: string | null; small?: boolean }) {
+  const cls = `pv-co-thumb${small ? " sm" : ""}`;
+  return src ? <img className={cls} src={src} alt="" /> : <span className={`${cls} pv-co-ph`}><i className="fa-regular fa-box"></i></span>;
 }
 
 /** A pop-up over the checkout card: Esc or the backdrop closes it. */
 function Popup({ title, children, onClose, action }: { title: string; children: React.ReactNode; onClose: () => void; action?: React.ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    ref.current?.focus();
+    if (!ref.current?.contains(document.activeElement)) ref.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();

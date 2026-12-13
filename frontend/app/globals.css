@@ -815,3 +815,52 @@ html.pv-in-frame .pv-checkout-root { background: transparent; }
 .pv-co-todo li > span { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: #E7F6EF; color: var(--primary-color); font-size: 12.5px; font-weight: 700; }
 .pv-co-todo b { display: block; font-size: 14px; color: var(--heading-font-color); }
 .pv-co-todo small { font-size: 12.5px; color: #6B7A74; }
+/* step 2: details */
+.pv-co-mini { display: flex; gap: 10px; align-items: center; padding: 8px 10px; margin-bottom: 12px; border-radius: 12px; background: #F6F8F7; }
+.pv-co-mini b { display: block; font-size: 13.5px; color: var(--heading-font-color); }
+.pv-co-mini span { font-size: 12.5px; color: #6B7A74; }
+.pv-co-thumb.sm { width: 36px; height: 36px; border-radius: 8px; }
+.pv-co-ph.sm { font-size: 14px; }
+.pv-co-form { display: grid; gap: 8px; margin-bottom: 12px; }
+.pv-co-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.pv-co-field label { display: block; margin: 0 0 3px; font-size: 12.5px; font-weight: 600; color: #334155; }
+.pv-co-field label small { font-weight: 400; color: #8A9892; }
+.pv-co-field input { width: 100%; height: 40px; padding: 0 12px; border: 1.5px solid #E2E8E5; border-radius: 10px; font-size: 14.5px; color: #1F2A24; background: #fff; outline: none; transition: border-color .15s, box-shadow .15s; }
+.pv-co-field input:focus { border-color: var(--primary-color); box-shadow: 0 0 0 3px rgba(14, 143, 98, .12); }
+.pv-co-field.bad input { border-color: #DC2626; }
+.pv-co-err { display: block; margin-top: 3px; font-size: 12px; color: #B91C1C; }
+.pv-co-err.center { text-align: center; margin: 6px 0 0; }
+.pv-co-notice { display: flex; gap: 8px; margin: 0 0 12px; padding: 9px 12px; border-radius: 10px; background: #FEF3C7; color: #92400E; font-size: 13px; }
+.pv-co-notice i { margin-top: 2px; }
+
+/* the code pop-up */
+.pv-co-code-lead { font-size: 13.5px; color: #44544E; margin: 0 0 12px; }
+.pv-co-code { display: block; width: 100%; height: 54px; text-align: center; font-size: 26px; letter-spacing: .45em; text-indent: .45em; font-weight: 700; font-variant-numeric: tabular-nums; border: 1.5px solid #E2E8E5; border-radius: 12px; outline: none; color: #1F2A24; }
+.pv-co-code:focus { border-color: var(--primary-color); box-shadow: 0 0 0 3px rgba(14, 143, 98, .12); }
+.pv-co-code.bad { border-color: #DC2626; }
+.pv-co-testcode { margin: 10px 0 0; padding: 7px 10px; border-radius: 8px; background: #FEF3C7; color: #92400E; font-size: 12.5px; text-align: center; }
+.pv-co-code-btn { margin-top: 12px; padding: 12px; text-transform: none; letter-spacing: 0; font-size: 15px; }
+.pv-co-code-btn:disabled { opacity: .45; }
+.pv-co-resend { margin: 10px 0 0; text-align: center; font-size: 12.5px; color: #6B7A74; }
+
+/* development-only pretend Paystack page */
+.pv-mockpay-logo { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; background: #0BA4DB; color: #fff; }
+.pv-mockpay .pv-co-body { text-align: center; }
+.pv-mockpay-email { margin: 0; font-size: 13px; color: #6B7A74; }
+.pv-mockpay-amount { margin: 2px 0 0; font-size: 28px; font-weight: 700; color: var(--heading-font-color); }
+.pv-mockpay-ref { margin: 0 0 14px; font-size: 11.5px; color: #8A9892; word-break: break-all; }
+.pv-mockpay-card { text-align: left; padding: 12px 14px; border: 1px solid #EDF1EF; border-radius: 12px; background: #FBFCFB; }
+.pv-mockpay-card span { display: block; font-size: 11.5px; color: #8A9892; }
+.pv-mockpay-card b { display: block; font-size: 16px; letter-spacing: .06em; color: #1F2A24; }
+.pv-mockpay-card small { font-size: 12px; color: #6B7A74; }
+.pv-co-back.pv-mockpay-cancel { width: auto; padding: 0 16px; font-size: 14px; font-weight: 600; }
+.pv-co-form { gap: 6px; }
+.pv-co-row { gap: 8px; }
+.pv-co-body .pv-co-field label { line-height: 1.3; margin: 0 0 3px; padding: 0; }
+.pv-co-field input { height: 38px; }
+.pv-co-mini .pv-co-link.inline { font-size: 13px; text-decoration: none; }
+.pv-co-notice { padding: 8px 12px; margin-bottom: 10px; }
+.pv-co-points { gap: 5px; margin-bottom: 10px; }
+.pv-co-points li { font-size: 12.5px; line-height: 1.4; }
+.pv-co-popup .pv-co-code-btn { text-transform: none; letter-spacing: 0; }
+.pv-co-body .pv-co-code-lead { line-height: 1.5; }

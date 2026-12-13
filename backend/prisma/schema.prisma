@@ -50,6 +50,12 @@ enum PriceSource {
   SERVER_SESSION          // only sessions created by the merchant's server (safest)
 }
 
+enum Discovery {
+  OFF     // only items typed into the catalog
+  REVIEW  // items found on the merchant's website wait for approval (default)
+  AUTO    // items found on the website are offered at once if within the price limits
+}
+
 enum CheckoutStatus {
   OPEN             // created, customer choosing a plan
   VERIFIED         // customer verified their OTP code
@@ -207,6 +213,7 @@ model PlanRules {
   lateFeeKobo            BigInt        @default(0)
   releasePolicy          ReleasePolicy @default(ON_FULL_PAYMENT)
   priceSource            PriceSource   @default(CATALOG_ONLY)
+  discovery              Discovery     @default(REVIEW)
   reminderDaysBefore     Int[]         @default([3, 1])
   retryDays              Int[]         @default([1, 3]) // retry failed autopay 1 and 3 days after due date
   termsText              String?
@@ -214,19 +221,31 @@ model PlanRules {
 }
 
 model Product {
-  id         String    @id @default(cuid())
-  merchantId String
-  merchant   Merchant  @relation(fields: [merchantId], references: [id])
-  name       String
-  sku        String?
-  priceKobo  BigInt
-  imageUrl   String?
-  active     Boolean   @default(true)
-  createdAt  DateTime  @default(now())
-  updatedAt  DateTime  @updatedAt
-  checkouts  CheckoutSession[]
+  id               String    @id @default(cuid())
+  merchantId       String
+  merchant         Merchant  @relation(fields: [merchantId], references: [id])
+  name             String
+  sku              String?
+  priceKobo        BigInt
+  currency         String?   // set for items read from a website; null = the merchant's currency
+  imageUrl         String?
+  active           Boolean   @default(true)
+  source           String    @default("manual") // manual | website
+  pageUrl          String?   // product page the item was read from (normalised)
+  needsReview      Boolean   @default(false)    // found on the website, waiting for the merchant
+  reviewReason     String?   // new | price_drop | out_of_limits
+  pendingPriceKobo BigInt?   // a big price drop held until the merchant approves it
+  planOptions      Json?     // per-item plan settings; null = the store's rules
+  variants         Json?     // [{name, sku, priceKobo, ref}] read from the page (sizes, colours...)
+  lastCheckedAt    DateTime? // our server last read the page
+  lastSeenAt       DateTime? // the widget last showed this item
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  checkouts        CheckoutSession[]
 
   @@unique([merchantId, sku])
+  @@unique([merchantId, pageUrl])
+  @@index([merchantId, needsReview])
 }
 
 // ---------------------------------------------------------------- CUSTOMERS

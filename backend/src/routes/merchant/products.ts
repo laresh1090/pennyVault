@@ -77,6 +77,8 @@ r.put('/rules', can('settings'), async (req, res) => {
       earlyPayoffDiscountBps: z.number().int().min(0).max(5_000),
       lateFeeKobo: minorUnits,
       priceSource: z.enum(['CATALOG_ONLY', 'PAGE_PRICE_WITH_LIMITS', 'SERVER_SESSION']),
+      // items found on the merchant's website: OFF, wait for approval (REVIEW) or offer at once (AUTO)
+      discovery: z.enum(['OFF', 'REVIEW', 'AUTO']),
       termsText: z
         .string()
         .trim()

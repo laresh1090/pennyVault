@@ -7,6 +7,7 @@ const integrationEnv = {
   REDIS_URL: '', // in-memory Redis (ioredis-mock)
   PAYSTACK_MOCK: 'true',
   RESEND_API_KEY: '', // emails are only logged
+  DISCOVERY_ALLOW_PRIVATE: 'true', // the demo shop runs on localhost
 };
 
 export default defineConfig({

@@ -32,3 +32,9 @@ plans/
 *PLAN*.md
 *.plan.md
 notes/
+
+# demo shop settings (holds a test key)
+demo-shop/state.json
+# built widget (npm run build in widget/)
+frontend/public/v1/pv.js
+frontend/public/v1/pv.js.map

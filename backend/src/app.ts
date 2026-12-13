@@ -14,6 +14,7 @@ import { authRouter } from './routes/auth';
 import { merchantSettingsRouter } from './routes/merchant/settings';
 import { merchantProductsRouter } from './routes/merchant/products';
 import { merchantCatalogRouter } from './routes/merchant/catalog';
+import { checkoutRouter, widgetRouter } from './routes/public/widget';
 
 export function buildApp() {
   const app = express();
@@ -45,6 +46,10 @@ export function buildApp() {
   const merchantCors = cors({ origin: config.MERCHANT_APP_URL, credentials: true });
   app.use('/v1/auth', merchantCors, requireJson, authRouter);
   app.use('/v1/merchant', merchantCors, requireJson, requireMerchant, merchantSettingsRouter, merchantProductsRouter, merchantCatalogRouter);
+
+  // Public: the script tag on merchants' websites, and the checkout page. Their own CORS (allowed websites only).
+  app.use('/v1/widget', widgetRouter);
+  app.use('/v1/checkout', checkoutRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

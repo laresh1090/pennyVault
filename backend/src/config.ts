@@ -35,6 +35,9 @@ const schema = z
     EMAIL_FROM: z.string().default('PennyVault <noreply@pennyvault.com>'),
     OPS_EMAIL: z.string().email().default('ops@pennyvault.com'),
 
+    // Development only: let our server read product pages on localhost (the demo shop). Never in production.
+    DISCOVERY_ALLOW_PRIVATE: bool,
+
     DEFAULT_PV_FEE_BPS: z.coerce.number().int().min(0).max(1000).default(150),
 
     SEED_ADMIN_EMAIL: optional,
@@ -50,6 +53,7 @@ const schema = z
     }
     if (c.NODE_ENV === 'production') {
       if (c.PAYSTACK_MOCK) ctx.addIssue({ code: 'custom', path: ['PAYSTACK_MOCK'], message: 'Not allowed in production' });
+      if (c.DISCOVERY_ALLOW_PRIVATE) ctx.addIssue({ code: 'custom', path: ['DISCOVERY_ALLOW_PRIVATE'], message: 'Not allowed in production' });
       if (!c.REDIS_URL) ctx.addIssue({ code: 'custom', path: ['REDIS_URL'], message: 'Required in production' });
     }
   });

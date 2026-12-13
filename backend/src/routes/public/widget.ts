@@ -1,0 +1,204 @@
+import { Router, type RequestHandler } from 'express';
+import { z } from 'zod';
+import { db } from '../../db';
+import { config } from '../../config';
+import { AppError, notFound } from '../../lib/errors';
+import { rateLimit } from '../../lib/ratelimit';
+import { onAllowedSite } from '../../lib/safe-fetch';
+import { quoteAll, type Quote } from '../../services/quote';
+import { rulesForItem } from '../../services/plan-options';
+import { buildAgreement } from '../../services/agreement';
+import { loadWidgetKey, resolveItem, storeUnavailable, type WidgetKey } from '../../services/widget-resolve';
+
+/**
+ * What the script tag (pv.js) on a merchant's website talks to. Public: identified by the
+ * merchant's PUBLIC key, and only answered for pages on the merchant's allowed websites.
+ *
+ *   GET  /v1/widget/config?key=pk_...          store name, plan lengths, limits
+ *   POST /v1/widget/resolve?key=pk_...         { product?, pageUrl, hint? } → item + plans, or why not
+ *   POST /v1/checkout/sessions?key=pk_...      same body → a 30-minute checkout session
+ *   GET  /v1/checkout/sessions/:id?tenure=     what the checkout page shows (item, plans, agreement)
+ *
+ * The key goes in the query string so the browser's CORS preflight (which has no body) can be
+ * checked against the right merchant.
+ */
+export const widgetRouter = Router();
+export const checkoutRouter = Router();
+
+const SESSION_MINUTES = 30;
+
+declare module 'express-serve-static-core' {
+  interface Locals {
+    widget?: WidgetKey;
+  }
+}
+
+/** Find the merchant from ?key=, and only let their own websites call us (CORS + Origin check). */
+export const widgetAccess: RequestHandler = async (req, res, next) => {
+  const key = typeof req.query.key === 'string' ? req.query.key : '';
+  const w = key ? await loadWidgetKey(key) : null;
+  if (!w) throw new AppError(401, 'invalid_key', 'This PennyVault key is not valid.');
+
+  const origin = req.get('origin');
+  if (!origin || !onAllowedSite(origin, w.merchant.allowedDomains)) {
+    // No CORS headers: the browser hides the answer from the page, and we say why for developers.
+    throw new AppError(403, 'origin_not_allowed', 'Add this website to your allowed websites in PennyVault (Settings → Integration).');
+  }
+  res.setHeader('Access-Control-Allow-Origin', origin);
+  res.setHeader('Vary', 'Origin');
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  if (req.method === 'OPTIONS') {
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Max-Age', '600');
+    res.status(204).end();
+    return;
+  }
+  res.locals.widget = w;
+  next();
+};
+
+const widget = (res: { locals: { widget?: WidgetKey } }): WidgetKey => res.locals.widget!;
+
+const priceHint = z
+  .union([z.string().trim().regex(/^\d{1,15}$/), z.number().int().positive().max(Number.MAX_SAFE_INTEGER)])
+  .transform((v) => BigInt(v));
+
+const resolveBody = z.object({
+  product: z.string().trim().min(1).max(64).optional(),
+  pageUrl: z.string().trim().url().max(1000),
+  hint: z
+    .object({
+      name: z.string().trim().max(160).optional(),
+      priceKobo: priceHint.optional(),
+      sku: z.string().trim().max(64).optional(),
+      imageUrl: z.string().trim().max(500).optional(),
+    })
+    .optional(),
+  merchantRef: z.string().trim().max(100).optional(),
+});
+
+/** Just the numbers a button or plan picker needs. */
+export function publicQuote(q: Quote) {
+  return {
+    tenure: q.tenure,
+    markupBps: q.markupBps,
+    firstChargeKobo: q.firstChargeKobo,
+    monthlyChargeKobo: q.monthlyChargeKobo,
+    customerTotalKobo: q.customerTotalKobo,
+    convenienceFeeKobo: q.convenienceFeeKobo,
+    schedule: q.schedule.map((l) => ({ sequence: l.sequence, dueDate: l.dueDate, chargeKobo: l.chargeKobo })),
+  };
+}
+
+function cheapest(quotes: Quote[]) {
+  const best = quotes.reduce((a, b) => (b.monthlyChargeKobo < a.monthlyChargeKobo ? b : a));
+  return { tenure: best.tenure, monthlyChargeKobo: best.monthlyChargeKobo };
+}
+
+widgetRouter.use(widgetAccess);
+
+widgetRouter.get('/config', (_req, res) => {
+  const w = widget(res);
+  const blocked = storeUnavailable(w);
+  res.json({
+    store: { name: w.merchant.businessName, logoUrl: w.merchant.logoUrl },
+    mode: w.mode.toLowerCase(),
+    currency: w.merchant.currency,
+    available: !blocked,
+    reason: blocked,
+    tenures: w.rules.allowedTenures,
+    minPriceKobo: w.rules.minPriceKobo,
+    maxPriceKobo: w.rules.maxPriceKobo,
+    discovery: w.rules.discovery.toLowerCase(),
+    checkoutOrigin: new URL(config.CHECKOUT_URL).origin,
+  });
+});
+
+widgetRouter.post('/resolve', async (req, res) => {
+  const w = widget(res);
+  await rateLimit(`widget:${w.key.id}:${req.ip}`, 120, 60);
+  const body = resolveBody.parse(req.body);
+  const r = await resolveItem(w, body);
+  if (!r.ok) {
+    res.json({ available: false, reason: r.reason, message: r.message });
+    return;
+  }
+  res.json({
+    available: true,
+    item: { name: r.item.name, variantName: r.item.variantName, imageUrl: r.item.imageUrl, priceKobo: r.item.priceKobo, currency: r.item.currency, source: r.item.source },
+    from: cheapest(r.quotes),
+    plans: r.quotes.map(publicQuote),
+  });
+});
+
+// ---------------------------------------------------------------- checkout sessions
+
+checkoutRouter.options('/sessions', widgetAccess);
+
+checkoutRouter.post('/sessions', widgetAccess, async (req, res) => {
+  const w = widget(res);
+  await rateLimit(`checkout:${req.ip}`, 20, 60);
+  const body = resolveBody.parse(req.body);
+  // Price again on our side: the browser's numbers are never used except a page price the store allowed.
+  const r = await resolveItem(w, body);
+  if (!r.ok) throw new AppError(422, r.reason, r.message);
+  const session = await db.checkoutSession.create({
+    data: {
+      merchantId: w.merchant.id,
+      mode: w.mode,
+      source: r.item.source,
+      productId: r.item.productId,
+      itemName: r.item.variantName ? `${r.item.name} (${r.item.variantName})` : r.item.name,
+      itemImageUrl: r.item.imageUrl,
+      priceKobo: r.item.priceKobo,
+      currency: r.item.currency,
+      priceFromPage: r.item.priceFromPage,
+      pageUrl: body.pageUrl,
+      merchantRef: body.merchantRef ?? null,
+      expiresAt: new Date(Date.now() + SESSION_MINUTES * 60_000),
+    },
+  });
+  res.status(201).json({ sessionId: session.id, checkoutUrl: `${config.CHECKOUT_URL}/checkout/${session.id}`, expiresAt: session.expiresAt });
+});
+
+/** What the checkout page shows. The session id is the only thing needed (M4 adds the buyer's OTP). */
+checkoutRouter.get('/sessions/:id', async (req, res) => {
+  await rateLimit(`checkout-view:${req.ip}`, 120, 60);
+  const s = await db.checkoutSession.findUnique({
+    where: { id: req.params.id },
+    include: { merchant: { include: { rules: true } }, product: true },
+  });
+  if (!s || !s.merchant.rules) throw notFound('Checkout');
+  const expired = s.status === 'EXPIRED' || (s.status === 'OPEN' && s.expiresAt < new Date());
+  const rules = rulesForItem(s.merchant.rules, s.product?.planOptions ?? null);
+  const quotes = expired ? [] : quoteAll({ rules, fees: { pvFeeBps: s.merchant.pvFeeBps, pvFeeCapKobo: s.merchant.pvFeeCapKobo }, currency: s.currency }, s.priceKobo);
+  const tenure = z.coerce.number().int().optional().parse(req.query.tenure);
+  const chosen = quotes.find((q) => q.tenure === tenure) ?? quotes[0];
+  const agreement = chosen
+    ? buildAgreement({
+        store: { businessName: s.merchant.businessName, supportEmail: s.merchant.supportEmail, email: s.merchant.email },
+        rules: s.merchant.rules,
+        itemName: s.itemName,
+        quote: chosen,
+      })
+    : null;
+  res.json({
+    session: {
+      id: s.id,
+      status: expired ? 'EXPIRED' : s.status,
+      mode: s.mode.toLowerCase(),
+      itemName: s.itemName,
+      itemImageUrl: s.itemImageUrl,
+      priceKobo: s.priceKobo,
+      currency: s.currency,
+      priceFromPage: s.priceFromPage,
+      expiresAt: s.expiresAt,
+      returnUrl: s.pageUrl,
+    },
+    store: { name: s.merchant.businessName, logoUrl: s.merchant.logoUrl, releasePolicy: s.merchant.rules.releasePolicy },
+    plans: quotes.map(publicQuote),
+    tenure: chosen?.tenure ?? null,
+    agreement: agreement && { version: agreement.version, title: agreement.title, sections: agreement.sections, consent: agreement.consent, hash: agreement.hash },
+  });
+});

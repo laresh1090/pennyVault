@@ -1,0 +1,10 @@
+{
+  "name": "pennyvault-demo-shop",
+  "private": true,
+  "version": "1.0.0",
+  "description": "A pretend online shop for trying the PennyVault widget",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs"
+  }
+}

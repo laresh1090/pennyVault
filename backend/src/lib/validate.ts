@@ -19,3 +19,37 @@ export function normalizeNgPhone(input: string): string | null {
   if (/^[789]\d{9}$/.test(digits)) return '234' + digits;
   return null;
 }
+
+/**
+ * Money from a request, in minor units (kobo, cents). Accepts a whole-number string ("35000000",
+ * the API's money format) or a safe integer. Becomes a BigInt.
+ */
+export const minorUnits = z
+  .union([z.string().trim().regex(/^\d{1,15}$/, 'Enter a whole amount'), z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)])
+  .transform((v) => BigInt(v));
+
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+export const isLocalOrigin = (origin: string): boolean => LOCAL_HOSTS.has(new URL(origin).hostname);
+
+/**
+ * A merchant website as an origin ("https://shop.com", "http://localhost:5500"), the exact
+ * form browsers send in the Origin header. Accepts "shop.com", "www.shop.com/products" etc.
+ * Plain http is only allowed for local testing addresses. Returns null if it isn't a website.
+ */
+export function normalizeOrigin(input: string): string | null {
+  const raw = input.trim();
+  if (!raw || /\s/.test(raw)) return null;
+  let url: URL;
+  try {
+    url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  if (url.username || url.password) return null;
+  const host = url.hostname;
+  const local = LOCAL_HOSTS.has(host);
+  if (!local && !/^([a-z0-9-]+\.)+[a-z]{2,}$/i.test(host)) return null; // needs a real domain name
+  if (url.protocol === 'http:' && !local) return null;
+  return url.origin;
+}

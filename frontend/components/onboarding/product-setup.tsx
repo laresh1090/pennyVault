@@ -88,16 +88,40 @@ export const installmentsPayload = (f: InstallmentsForm) => ({
   releasePolicy: f.release,
 });
 
+/** Saved rules (GET /v1/merchant/rules) back into the form, for editing in Settings. */
+export function installmentsFromRules(r: {
+  allowedTenures: number[];
+  markupBpsByTenure: Record<string, number>;
+  minFirstPaymentBps: number;
+  feePaidBy: "MERCHANT" | "CUSTOMER";
+  releasePolicy: Release;
+}): InstallmentsForm {
+  return {
+    tenures: [...r.allowedTenures].sort((a, b) => a - b),
+    markup: Object.fromEntries(
+      Object.entries(r.markupBpsByTenure ?? {})
+        .filter(([, bps]) => bps > 0)
+        .map(([t, bps]) => [t, String(bps / 100)]),
+    ),
+    minFirstPct: Math.round(r.minFirstPaymentBps / 100),
+    feePaidBy: r.feePaidBy,
+    release: r.releasePolicy,
+  };
+}
+
 export function InstallmentsSetup({
   value: f,
   onChange,
   invalid,
   errors,
+  laterHint = true,
 }: {
   value: InstallmentsForm;
   onChange: (f: InstallmentsForm) => void;
   invalid: Invalid;
   errors: Errors;
+  /** show "You can change all of this later in Settings" (not when already in Settings) */
+  laterHint?: boolean;
 }) {
   const set = <K extends keyof InstallmentsForm>(k: K, v: InstallmentsForm[K]) => onChange({ ...f, [k]: v });
   const toggleTenure = (t: number) =>
@@ -179,7 +203,7 @@ export function InstallmentsSetup({
             { v: "MERCHANT_DECIDES", label: "I decide per plan", icon: "fa-hand-pointer" },
           ]}
         />
-        <div className="d-hint">You can change all of this later in Settings.</div>
+        {laterHint && <div className="d-hint">You can change all of this later in Settings.</div>}
       </div>
     </div>
   );

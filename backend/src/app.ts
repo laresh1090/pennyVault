@@ -13,6 +13,7 @@ import { healthRouter } from './routes/health';
 import { authRouter } from './routes/auth';
 import { merchantSettingsRouter } from './routes/merchant/settings';
 import { merchantProductsRouter } from './routes/merchant/products';
+import { merchantCatalogRouter } from './routes/merchant/catalog';
 
 export function buildApp() {
   const app = express();
@@ -43,7 +44,7 @@ export function buildApp() {
   // (same origin, so CORS doesn't apply); CORS here covers a dashboard on its own subdomain.
   const merchantCors = cors({ origin: config.MERCHANT_APP_URL, credentials: true });
   app.use('/v1/auth', merchantCors, requireJson, authRouter);
-  app.use('/v1/merchant', merchantCors, requireJson, requireMerchant, merchantSettingsRouter, merchantProductsRouter);
+  app.use('/v1/merchant', merchantCors, requireJson, requireMerchant, merchantSettingsRouter, merchantProductsRouter, merchantCatalogRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

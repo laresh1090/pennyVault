@@ -8,13 +8,14 @@ import { can, merchantCtx } from '../../middleware/auth';
 import { paystack, type PaystackBank } from '../../lib/paystack';
 import { rateLimit } from '../../lib/ratelimit';
 import { audit } from '../../lib/audit';
-import { emailSchema } from '../../lib/validate';
+import { emailSchema, isLocalOrigin, normalizeOrigin } from '../../lib/validate';
+import { badRequest, forbidden } from '../../lib/errors';
+import { issueApiKeys } from '../../services/keys';
 import { upsertSubaccount } from '../../services/subaccounts';
 import { publicMerchant } from '../../services/views';
 
-// Product setup (rules, affiliate program, Harjota) is in ./products.ts. The rest of the
-// settings API (catalog products, domains, webhooks, team, review)
-// is added when those dashboard pages are built.
+// Product setup (rules, affiliate program, Harjota) is in ./products.ts and the catalog in
+// ./catalog.ts. Webhooks, team and review are added when those dashboard pages are built.
 export const merchantSettingsRouter = Router();
 const r = merchantSettingsRouter;
 
@@ -122,4 +123,45 @@ r.get('/keys', can('read'), async (req, res) => {
       createdAt: k.createdAt,
     })),
   );
+});
+
+/**
+ * Roll the key pair for a mode. The new secret key is shown ONCE; the old pair stops working
+ * straight away, so the merchant must update their website (public key) and server (secret key).
+ */
+r.post('/keys/roll', can('developer'), async (req, res) => {
+  const { merchant, user } = merchantCtx(req);
+  const { mode } = z.object({ mode: z.enum(['test', 'live']) }).parse(req.body);
+  const m: Mode = mode === 'live' ? 'LIVE' : 'TEST';
+  if (m === 'LIVE' && !merchant.liveEnabled) throw forbidden('Live mode is not enabled for this business yet.');
+  const keys = await issueApiKeys(merchant.id, m);
+  await audit({ actorType: 'MERCHANT_USER', actorId: user.id, merchantId: merchant.id, action: 'merchant.keys.roll', after: { mode: m, publicKey: keys.publicKey }, ip: req.ip });
+  res.json({ mode, publicKey: keys.publicKey, secretKey: keys.secretKey });
+});
+
+// ================================================================ ALLOWED DOMAINS
+
+const MAX_DOMAINS = 10;
+
+/** Websites allowed to show the installments button (checked against the browser's Origin header). */
+r.get('/domains', can('read'), (req, res) => {
+  res.json({ domains: merchantCtx(req).merchant.allowedDomains });
+});
+
+r.put('/domains', can('developer'), async (req, res) => {
+  const { merchant, user } = merchantCtx(req);
+  const { domains } = z.object({ domains: z.array(z.string().max(300)).max(MAX_DOMAINS, `Add at most ${MAX_DOMAINS} websites`) }).parse(req.body);
+
+  const normalized: string[] = [];
+  const invalid: Record<string, string> = {};
+  domains.forEach((d, i) => {
+    const origin = normalizeOrigin(d);
+    if (!origin) invalid[String(i)] = /^http:\/\//i.test(d.trim()) ? 'Use https:// (plain http only works for localhost)' : 'Enter a website like shop.com';
+    else if (!normalized.includes(origin)) normalized.push(origin);
+  });
+  if (Object.keys(invalid).length) throw badRequest('invalid_domains', 'Some websites are not valid.', invalid);
+
+  const updated = await db.merchant.update({ where: { id: merchant.id }, data: { allowedDomains: normalized } });
+  await audit({ actorType: 'MERCHANT_USER', actorId: user.id, merchantId: merchant.id, action: 'merchant.domains.update', before: merchant.allowedDomains, after: normalized, ip: req.ip });
+  res.json({ domains: normalized, localOnly: normalized.filter(isLocalOrigin), merchant: publicMerchant(updated) });
 });

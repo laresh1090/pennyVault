@@ -3,12 +3,11 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api, ApiError, type Merchant, type ProductKey } from "@/lib/api";
-import { widgetSnippet } from "@/lib/snippet";
 import { showError, showFieldErrors, type FieldIssue } from "@/lib/alerts";
 import { countryByCode, currencyByCode } from "@/lib/geo";
-import CopyCode from "@/components/ui/copy-code";
 import { OUTLET_KINDS, WEEKDAYS } from "@/components/onboarding/product-setup";
 import { PRODUCT_KEYS, PRODUCT_META, useDashboard } from "./dashboard-context";
+import { DomainsCard, InstallmentsRulesCard, KeysCard, PriceProtectionCard } from "./installments-settings";
 
 /*
  * Dashboard pages (residem/app.html). Plans, customers, payments, affiliates and reports have no
@@ -634,54 +633,48 @@ function BusinessForm() {
 
 function ProductsPane() {
   const { me, enableProduct } = useDashboard();
+  const installmentsOn = me.merchant.enabledProducts.includes("installments");
   return (
-    <div className="d-card d-card-body" style={{ maxWidth: 720 }}>
-      <h4 className="mb-1">Your products</h4>
-      <p className="fs-14">Everything runs on the same account, script tag and bank details. Turn products on as you need them.</p>
-      {PRODUCT_KEYS.map((k) => {
-        const p = PRODUCT_META[k];
-        const on = me.merchant.enabledProducts.includes(k);
-        return (
-          <div className="d-row-toggle d-prow" key={k}>
-            <div className="d-flex align-items-center gap-3">
-              <span className="d-chip"><i className={`fa-regular ${p.icon}`}></i></span>
-              <div><b>{p.name}</b><span>{p.blurb}</span></div>
+    <div className="d-settings-col">
+      <div className="d-card d-card-body mb-3">
+        <h4 className="mb-1">Your products</h4>
+        <p className="fs-14">Everything runs on the same account, script tag and bank details. Turn products on as you need them.</p>
+        {PRODUCT_KEYS.map((k) => {
+          const p = PRODUCT_META[k];
+          const on = me.merchant.enabledProducts.includes(k);
+          return (
+            <div className="d-row-toggle d-prow" key={k}>
+              <div className="d-flex align-items-center gap-3">
+                <span className="d-chip"><i className={`fa-regular ${p.icon}`}></i></span>
+                <div><b>{p.name}</b><span>{p.blurb}</span></div>
+              </div>
+              {on ? <span className="d-pstatus on">Active</span> : <button type="button" className="d-btn sm" onClick={() => void enableProduct(k)}>Turn on</button>}
             </div>
-            {on ? <span className="d-pstatus on">Active</span> : <button type="button" className="d-btn sm" onClick={() => void enableProduct(k)}>Turn on</button>}
-          </div>
-        );
-      })}
+          );
+        })}
+      </div>
+      {installmentsOn && <InstallmentsRulesCard />}
     </div>
   );
 }
 
 function IntegrationPane() {
-  const { data: keys, error } = useLoad<{ mode: string; publicKey: string; secretKeyHint: string }[]>("/v1/merchant/keys");
-  const test = keys?.find((k) => k.mode === "test");
+  const { me } = useDashboard();
+  const installmentsOn = me.merchant.enabledProducts.includes("installments");
   return (
     <div className="row g-3">
       <div className="col-lg-7">
-        <div className="d-card d-card-body">
-          <h4 className="mb-1">Script tag</h4>
-          <p className="fs-14">Paste before <code className="pv-inline">&lt;/body&gt;</code> on your website. It powers every PennyVault product you turn on.</p>
-          <CopyCode code={widgetSnippet(test?.publicKey ?? "pk_test_...")} />
-          <Link href="/docs#install" className="d-link fs-14 d-inline-block mt-3">Platform guides <i className="fa-regular fa-arrow-right"></i></Link>
-        </div>
+        <KeysCard />
       </div>
       <div className="col-lg-5">
-        <div className="d-card d-card-body">
-          <h4 className="mb-3">API keys</h4>
-          {error && <p className="fs-14">{error}</p>}
-          <div className="d-field">
-            <label>Public key (sandbox)</label>
-            <div className="d-key"><span>{test?.publicKey ?? "Loading..."}</span></div>
-          </div>
-          <div className="d-field mb-0">
-            <label>Secret key (sandbox)</label>
-            <div className="d-key"><span>{test?.secretKeyHint ?? "Loading..."}</span></div>
-            <div className="d-hint"><i className="fa-regular fa-triangle-exclamation me-1" style={{ color: "var(--d-amber)" }}></i>Never put your secret key in website code.</div>
-          </div>
-        </div>
+        {installmentsOn ? (
+          <>
+            <div className="mb-3"><DomainsCard /></div>
+            <PriceProtectionCard />
+          </>
+        ) : (
+          <DomainsCard />
+        )}
       </div>
     </div>
   );

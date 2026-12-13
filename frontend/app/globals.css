@@ -618,3 +618,57 @@ body.pv-dash .d-live-badge { flex: none; }
 /* the off-canvas sidebar's shadow bled onto the page edge on tablet/phone; only cast it while the drawer is open */
 @media (max-width: 991.98px) { body.pv-dash:not(.nav-open) .d-side { box-shadow: none; } }
 body.pv-dash .d-fixed-scroll.d-fixed-pad { padding-top: 6px; }
+
+/* ---- form modal (components/ui/modal.tsx) ---- */
+.pv-modal.pv-modal-form { max-height: min(720px, calc(100vh - 32px)); }
+.pv-modal-body { padding: 4px 20px 18px; overflow-y: auto; flex: 1 1 auto; min-height: 0; }
+.pv-modal-body .d-field label { font-weight: 600; }
+.pv-modal-foot { display: flex; justify-content: flex-end; gap: 10px; padding: 14px 20px; border-top: 1px solid var(--d-line, #e6ecea); flex: none; }
+
+/* ---- small dashboard form bits ---- */
+body.pv-dash .d-optional { font-weight: 400; font-size: 12px; color: var(--d-muted); margin-left: 4px; }
+body.pv-dash .d-check { display: inline-flex; align-items: center; gap: 10px; font-size: 14px; color: var(--d-text); cursor: pointer; margin: 0; }
+body.pv-dash .d-check input { width: 18px; height: 18px; accent-color: var(--primary-color); }
+
+/* ---- catalog (Installments > Products) ---- */
+body.pv-dash .d-catalog-tools { flex-wrap: wrap; gap: 12px; }
+body.pv-dash .d-inline-search { position: relative; flex: 0 1 280px; min-width: 200px; }
+body.pv-dash .d-inline-search i { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: #9AA8AB; font-size: 13px; }
+body.pv-dash .d-inline-search input { width: 100%; border: 1px solid var(--d-line); background: var(--d-bg); border-radius: 9px; padding: 8px 12px 8px 34px; font-size: 14px; outline: 0; color: var(--d-text); }
+body.pv-dash .d-inline-search input:focus { border-color: var(--primary-color); background: #fff; }
+body.pv-dash .d-item-cell { display: flex; align-items: center; gap: 12px; min-width: 200px; }
+body.pv-dash .d-item-cell img, body.pv-dash .d-item-ph { width: 40px; height: 40px; border-radius: 8px; object-fit: cover; flex: none; background: var(--d-bg); border: 1px solid var(--d-line); }
+body.pv-dash .d-item-ph { display: inline-flex; align-items: center; justify-content: center; color: #9AA8AB; }
+body.pv-dash .d-id-copy { border: 0; background: var(--d-bg); border-radius: 6px; padding: 4px 8px; font: 500 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--d-text); }
+body.pv-dash .d-id-copy:hover { color: var(--primary-color); }
+@media (max-width: 575.98px) { body.pv-dash .d-inline-search { flex-basis: 100%; } }
+
+/* ---- settings: installments rules, websites, price protection, keys ---- */
+body.pv-dash .d-settings-col { max-width: 860px; }
+body.pv-dash .d-subhead { font-size: 15px; margin: 26px 0 14px; padding-top: 20px; border-top: 1px solid var(--d-line); color: var(--d-text); }
+body.pv-dash .d-form-actions { margin-top: 22px; display: flex; gap: 10px; flex-wrap: wrap; }
+body.pv-dash .d-hint:not(.d-field .d-hint) { font-size: 13px; margin-top: 8px; }
+body.pv-dash textarea.d-input { resize: vertical; min-height: 84px; line-height: 1.5; }
+body.pv-dash .d-note { display: flex; gap: 10px; align-items: flex-start; padding: 10px 14px; border-radius: 10px; background: var(--d-bg); font-size: 14px; color: var(--d-text); }
+body.pv-dash .d-note i { margin-top: 3px; color: var(--primary-color); }
+body.pv-dash .d-note.warn { background: #FFF8E6; }
+body.pv-dash .d-note.warn i { color: var(--d-amber); }
+body.pv-dash .d-domain-list { list-style: none; padding: 0; margin: 0 0 14px; display: grid; gap: 8px; }
+body.pv-dash .d-domain-list li { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; border: 1px solid var(--d-line); border-radius: 10px; font-size: 14px; color: var(--d-text); }
+body.pv-dash .d-domain-list li > span:first-of-type { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+body.pv-dash .d-domain-list li > i { color: var(--d-muted); }
+body.pv-dash .d-icon-btn.sm { width: 32px; height: 32px; border-radius: 8px; flex: none; }
+body.pv-dash .d-inline-add { display: flex; gap: 8px; }
+body.pv-dash .d-inline-add .d-input { flex: 1; min-width: 0; }
+body.pv-dash .d-radio-cards { display: grid; gap: 10px; }
+body.pv-dash .d-radio-cards button {
+  display: flex; gap: 14px; align-items: flex-start; text-align: left; width: 100%; padding: 14px 16px;
+  border: 1.5px solid var(--d-line); border-radius: 12px; background: #fff; transition: border-color .15s, background .15s;
+}
+body.pv-dash .d-radio-cards button:hover:not(:disabled) { border-color: rgba(14, 143, 98, .45); }
+body.pv-dash .d-radio-cards button.active { border-color: var(--primary-color); background: rgba(14, 143, 98, .05); }
+body.pv-dash .d-radio-cards button > i { font-size: 17px; margin-top: 2px; color: var(--d-muted); width: 20px; text-align: center; flex: none; }
+body.pv-dash .d-radio-cards button.active > i { color: var(--primary-color); }
+body.pv-dash .d-radio-cards b { display: block; font-size: 14px; color: var(--d-text); margin-bottom: 2px; }
+body.pv-dash .d-radio-cards small { display: block; font-size: 13px; line-height: 1.5; color: var(--d-muted); }
+body.pv-dash .d-radio-cards button:disabled { opacity: .7; }

@@ -181,6 +181,7 @@ export default function DashboardShell({ children }: { children: React.ReactNode
               Payment plans {on("installments") && <span className="d-count">0</span>}
             </NavLink>
             <NavLink href="/dashboard/customers" icon="fa-users" active={is("/dashboard/customers")} off={!on("installments")}>Customers</NavLink>
+            <NavLink href="/dashboard/products" icon="fa-box" active={is("/dashboard/products")} off={!on("installments")}>Products</NavLink>
             <div className="d-label">Affiliates</div>
             <NavLink href="/dashboard/affiliates" icon="fa-user-group" active={is("/dashboard/affiliates")} off={!on("affiliates")}>Affiliate program</NavLink>
             <div className="d-label">Harjota</div>

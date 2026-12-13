@@ -5,7 +5,7 @@ import { db } from '../../db';
 import { can, merchantCtx } from '../../middleware/auth';
 import { badRequest } from '../../lib/errors';
 import { audit } from '../../lib/audit';
-import { emailSchema, type ProductKey } from '../../lib/validate';
+import { emailSchema, minorUnits, type ProductKey } from '../../lib/validate';
 import { publicMerchant } from '../../services/views';
 
 /**
@@ -71,9 +71,33 @@ r.put('/rules', can('settings'), async (req, res) => {
       feePaidBy: z.enum(['MERCHANT', 'CUSTOMER']),
       releasePolicy: z.enum(['ON_FIRST_PAYMENT', 'ON_FULL_PAYMENT', 'MERCHANT_DECIDES']),
       graceDays: z.number().int().min(0).max(90),
+      // smallest / largest item price that can go on installments (null = no limit)
+      minPriceKobo: minorUnits,
+      maxPriceKobo: minorUnits.refine((v) => v > 0n, 'Enter a maximum above zero').nullable(),
+      earlyPayoffDiscountBps: z.number().int().min(0).max(5_000),
+      lateFeeKobo: minorUnits,
+      priceSource: z.enum(['CATALOG_ONLY', 'PAGE_PRICE_WITH_LIMITS', 'SERVER_SESSION']),
+      termsText: z
+        .string()
+        .trim()
+        .max(5_000)
+        .transform((v) => v || null)
+        .nullable(),
     })
     .partial()
     .parse(req.body);
+
+  const before = await db.planRules.findUniqueOrThrow({ where: { merchantId: merchant.id } });
+  const minPrice = body.minPriceKobo ?? before.minPriceKobo;
+  const maxPrice = body.maxPriceKobo === undefined ? before.maxPriceKobo : body.maxPriceKobo;
+  if (maxPrice != null && maxPrice < minPrice) {
+    throw badRequest('invalid_input', 'The maximum price must be at least the minimum price.', { maxPriceKobo: ['Must be at least the minimum price'] });
+  }
+  // Page prices can be edited by shoppers, so they only make sense with an upper limit (see the widget's price protection).
+  const priceSource = body.priceSource ?? before.priceSource;
+  if (priceSource === 'PAGE_PRICE_WITH_LIMITS' && maxPrice == null) {
+    throw badRequest('invalid_input', 'Set a maximum price before allowing prices from your web pages.', { maxPriceKobo: ['Required when prices come from your web pages'] });
+  }
 
   if (body.allowedTenures) body.allowedTenures = [...new Set(body.allowedTenures)].sort((a, b) => a - b);
   if (body.markupBpsByTenure && body.allowedTenures) {
@@ -82,7 +106,6 @@ r.put('/rules', can('settings'), async (req, res) => {
     body.markupBpsByTenure = Object.fromEntries(Object.entries(body.markupBpsByTenure).filter(([k]) => allowed.has(k)));
   }
 
-  const before = await db.planRules.findUniqueOrThrow({ where: { merchantId: merchant.id } });
   const settings = await db.planRules.update({ where: { merchantId: merchant.id }, data: body });
   const updated = await markSetupDone(merchant, 'installments');
   await audit({ actorType: 'MERCHANT_USER', actorId: user.id, merchantId: merchant.id, action: 'merchant.rules.update', before, after: settings, ip: req.ip });

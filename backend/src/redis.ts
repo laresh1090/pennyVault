@@ -13,7 +13,7 @@ export function createRedis(): Redis {
     const RedisMock = require('ioredis-mock') as typeof Redis;
     return new RedisMock();
   }
-  // BullMQ (added in a later chapter) requires maxRetriesPerRequest: null on its connections.
+  // BullMQ (the job worker) requires maxRetriesPerRequest: null on its connections.
   const client = new Redis(config.REDIS_URL, { maxRetriesPerRequest: null });
   client.on('error', (err) => console.error('[redis]', err.message));
   return client;

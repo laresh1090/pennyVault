@@ -78,6 +78,8 @@ export interface Merchant {
   status: string;
   liveEnabled: boolean;
   enabledProducts: string[];
+  /** websites allowed to show the installments button, as origins ("https://shop.com") */
+  allowedDomains: string[];
   bank: { bankName: string | null; accountName: string | null; accountNumberLast4: string } | null;
   onboarding: {
     needsBank: boolean; // Installments or Affiliates move money, so they need a payout account
@@ -100,4 +102,44 @@ export interface Me extends Session {
 /** Where a signed-in merchant belongs: back into the wizard if setup isn't finished, else the dashboard. */
 export function homeFor(merchant: Merchant): string {
   return merchant.onboarding.complete ? "/dashboard" : "/onboarding";
+}
+
+// ---------------------------------------------------------------- Installments: catalog + rules
+
+/** Money from the API is a string of minor units (kobo, cents): "1250000" = ₦12,500. */
+export type Minor = string;
+
+export interface CatalogItem {
+  id: string;
+  name: string;
+  sku: string | null;
+  priceKobo: Minor;
+  imageUrl: string | null;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PriceSource = "CATALOG_ONLY" | "PAGE_PRICE_WITH_LIMITS" | "SERVER_SESSION";
+
+export interface PlanRules {
+  allowedTenures: number[];
+  markupBpsByTenure: Record<string, number>;
+  minFirstPaymentBps: number;
+  minPriceKobo: Minor;
+  maxPriceKobo: Minor | null;
+  feePaidBy: "MERCHANT" | "CUSTOMER";
+  earlyPayoffDiscountBps: number;
+  graceDays: number;
+  lateFeeKobo: Minor;
+  releasePolicy: "ON_FIRST_PAYMENT" | "ON_FULL_PAYMENT" | "MERCHANT_DECIDES";
+  priceSource: PriceSource;
+  termsText: string | null;
+}
+
+export interface ApiKeyView {
+  mode: "test" | "live";
+  publicKey: string;
+  secretKeyHint: string;
+  createdAt: string;
 }

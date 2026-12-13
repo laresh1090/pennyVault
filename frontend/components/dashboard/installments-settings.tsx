@@ -1,0 +1,443 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { api, ApiError, type ApiKeyView, type Merchant, type PlanRules, type PriceSource } from "@/lib/api";
+import { confirmAction, showError, showFieldErrors, type FieldIssue } from "@/lib/alerts";
+import { currencySymbol, fromMinor, groupDigits, toMinor } from "@/lib/money";
+import { widgetSnippet } from "@/lib/snippet";
+import CopyCode from "@/components/ui/copy-code";
+import Modal from "@/components/ui/modal";
+import { InstallmentsSetup, installmentsFromRules, installmentsPayload, validateInstallments, type InstallmentsForm } from "@/components/onboarding/product-setup";
+import { useDashboard } from "./dashboard-context";
+
+/*
+ * Settings for Installments:
+ *   Products tab     -> InstallmentsRulesCard (plan lengths, rates, fees, release + price limits, payoff, late fee, terms)
+ *   Integration tab  -> DomainsCard, PriceProtectionCard, KeysCard
+ */
+
+function useRules() {
+  const [rules, setRules] = useState<PlanRules | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    api<PlanRules>("/v1/merchant/rules")
+      .then((r) => live && setRules(r))
+      .catch((e: ApiError) => live && setError(e.message));
+    return () => {
+      live = false;
+    };
+  }, []);
+  return { rules, setRules, error };
+}
+
+const pctText = (bps: number) => (bps ? String(bps / 100) : "");
+const toBps = (s: string) => Math.round(Number(s || 0) * 100);
+const isPct = (s: string, max: number) => s.trim() === "" || (/^\d+(\.\d{1,2})?$/.test(s.trim()) && Number(s) <= max);
+
+// ==================================================================== plan rules
+
+interface Advanced {
+  minPrice: string;
+  maxPrice: string;
+  payoffPct: string;
+  graceDays: string;
+  lateFee: string;
+  terms: string;
+}
+
+const advancedFrom = (r: PlanRules): Advanced => ({
+  minPrice: r.minPriceKobo === "0" ? "" : groupDigits(fromMinor(r.minPriceKobo)),
+  maxPrice: r.maxPriceKobo ? groupDigits(fromMinor(r.maxPriceKobo)) : "",
+  payoffPct: pctText(r.earlyPayoffDiscountBps),
+  graceDays: String(r.graceDays),
+  lateFee: r.lateFeeKobo === "0" ? "" : groupDigits(fromMinor(r.lateFeeKobo)),
+  terms: r.termsText ?? "",
+});
+
+export function InstallmentsRulesCard() {
+  const { me, setMerchant, toast } = useDashboard();
+  const currency = me.merchant.currency;
+  const sym = currencySymbol(currency);
+  const { rules, setRules, error } = useRules();
+  const [form, setForm] = useState<InstallmentsForm | null>(null);
+  const [adv, setAdv] = useState<Advanced | null>(null);
+  const [invalid, setInvalid] = useState<Record<string, boolean>>({});
+  const [busy, setBusy] = useState(false);
+
+  // fill the form once the saved rules arrive
+  useEffect(() => {
+    if (!rules || form) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time copy of loaded data into an editable form
+    setForm(installmentsFromRules(rules));
+    setAdv(advancedFrom(rules));
+  }, [rules, form]);
+
+  if (error) return <div className="d-card d-card-body fs-14">{error}</div>;
+  if (!form || !adv || !rules) {
+    return <div className="d-card d-card-body text-center fs-14"><i className="fa-regular fa-spinner fa-spin id-color me-2"></i>Loading...</div>;
+  }
+
+  const setA = (k: keyof Advanced, v: string) => {
+    setAdv({ ...adv, [k]: v });
+    setInvalid((i) => ({ ...i, [k]: false }));
+  };
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const base = validateInstallments(form);
+    const minPriceKobo = adv.minPrice.trim() ? toMinor(adv.minPrice) : "0";
+    const maxPriceKobo = adv.maxPrice.trim() ? toMinor(adv.maxPrice) : null;
+    const lateFeeKobo = adv.lateFee.trim() ? toMinor(adv.lateFee) : "0";
+    const grace = Number(adv.graceDays);
+    const bad: Record<string, boolean> = {
+      ...base,
+      minPrice: minPriceKobo === null,
+      maxPrice: (adv.maxPrice.trim() !== "" && (maxPriceKobo === null || maxPriceKobo === "0")) || (minPriceKobo !== null && maxPriceKobo !== null && BigInt(maxPriceKobo) < BigInt(minPriceKobo)),
+      payoffPct: !isPct(adv.payoffPct, 50),
+      graceDays: !/^\d{1,2}$/.test(adv.graceDays.trim()) || grace > 90,
+      lateFee: lateFeeKobo === null,
+    };
+    if (rules.priceSource === "PAGE_PRICE_WITH_LIMITS" && maxPriceKobo === null) bad.maxPrice = true;
+    setInvalid(bad);
+
+    const issues: FieldIssue[] = [];
+    if (bad.tenures) issues.push({ field: "tenures", label: "Plan lengths", message: "Pick at least one plan length." });
+    if (bad.markup) issues.push({ field: "markup", label: "Price increase", message: "Each price increase must be between 0% and 50%." });
+    if (bad.minPrice) issues.push({ field: "r-min", label: "Smallest price", message: "Enter an amount like 50,000, or leave it empty." });
+    if (bad.maxPrice)
+      issues.push({
+        field: "r-max",
+        label: "Largest price",
+        message:
+          rules.priceSource === "PAGE_PRICE_WITH_LIMITS" && maxPriceKobo === null
+            ? "Needed because prices can come from your web pages (Settings → Integration)."
+            : "Enter an amount above the smallest price, or leave it empty for no limit.",
+      });
+    if (bad.payoffPct) issues.push({ field: "r-payoff", label: "Early payoff discount", message: "Enter a percentage between 0 and 50." });
+    if (bad.graceDays) issues.push({ field: "r-grace", label: "Grace period", message: "Enter a number of days from 0 to 90." });
+    if (bad.lateFee) issues.push({ field: "r-late", label: "Late fee", message: "Enter an amount like 2,000, or leave it empty." });
+    if (issues.length) return void showFieldErrors(issues);
+
+    setBusy(true);
+    try {
+      const res = await api<{ settings: PlanRules; merchant: Merchant }>("/v1/merchant/rules", {
+        method: "PUT",
+        body: {
+          ...installmentsPayload(form),
+          minPriceKobo,
+          maxPriceKobo,
+          earlyPayoffDiscountBps: toBps(adv.payoffPct),
+          graceDays: grace,
+          lateFeeKobo,
+          termsText: adv.terms,
+        },
+      });
+      setRules(res.settings);
+      setMerchant(res.merchant);
+      toast("Installments settings saved");
+    } catch (err) {
+      const e = err as ApiError;
+      const fe = Object.entries(e.fieldErrors);
+      if (fe.length) void showFieldErrors(fe.map(([k, v]) => ({ field: k === "maxPriceKobo" ? "r-max" : k, label: k, message: v })));
+      else void showError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form className="d-card d-card-body" noValidate onSubmit={save}>
+      <h4 className="mb-1">Installments</h4>
+      <p className="fs-14">What customers see when they choose &quot;Pay in installments&quot;.</p>
+
+      <InstallmentsSetup value={form} onChange={(f) => { setForm(f); setInvalid((i) => ({ ...i, tenures: false, markup: false })); }} invalid={invalid} errors={{}} laterHint={false} />
+
+      <h5 className="d-subhead">Limits and extras</h5>
+      <div className="row g-3">
+        <div className="col-md-6 d-field mb-0" data-field="r-min">
+          <label htmlFor="r-min">Smallest price for installments <span className="d-optional">optional</span></label>
+          <div className={`pv-affix${invalid.minPrice ? " is-invalid" : ""}`}>
+            <span>{sym}</span>
+            <input id="r-min" inputMode="decimal" placeholder="No minimum" value={adv.minPrice} onChange={(e) => setA("minPrice", groupDigits(e.target.value))} />
+          </div>
+        </div>
+        <div className="col-md-6 d-field mb-0" data-field="r-max">
+          <label htmlFor="r-max">Largest price for installments <span className="d-optional">{rules.priceSource === "PAGE_PRICE_WITH_LIMITS" ? "required" : "optional"}</span></label>
+          <div className={`pv-affix${invalid.maxPrice ? " is-invalid" : ""}`}>
+            <span>{sym}</span>
+            <input id="r-max" inputMode="decimal" placeholder="No maximum" value={adv.maxPrice} onChange={(e) => setA("maxPrice", groupDigits(e.target.value))} />
+          </div>
+        </div>
+        <div className="col-md-4 d-field mb-0" data-field="r-payoff">
+          <label htmlFor="r-payoff">Early payoff discount</label>
+          <div className={`pv-affix${invalid.payoffPct ? " is-invalid" : ""}`}>
+            <input id="r-payoff" inputMode="decimal" placeholder="0" value={adv.payoffPct} onChange={(e) => setA("payoffPct", e.target.value.replace(/[^0-9.]/g, ""))} />
+            <span>%</span>
+          </div>
+          <div className="d-hint">Off the remaining balance when a customer pays everything early.</div>
+        </div>
+        <div className="col-md-4 d-field mb-0" data-field="r-grace">
+          <label htmlFor="r-grace">Grace period</label>
+          <div className={`pv-affix${invalid.graceDays ? " is-invalid" : ""}`}>
+            <input id="r-grace" inputMode="numeric" value={adv.graceDays} onChange={(e) => setA("graceDays", e.target.value.replace(/\D/g, "").slice(0, 2))} />
+            <span>days</span>
+          </div>
+          <div className="d-hint">How long a payment can stay overdue before the plan counts as defaulted.</div>
+        </div>
+        <div className="col-md-4 d-field mb-0" data-field="r-late">
+          <label htmlFor="r-late">Late fee <span className="d-optional">optional</span></label>
+          <div className={`pv-affix${invalid.lateFee ? " is-invalid" : ""}`}>
+            <span>{sym}</span>
+            <input id="r-late" inputMode="decimal" placeholder="None" value={adv.lateFee} onChange={(e) => setA("lateFee", groupDigits(e.target.value))} />
+          </div>
+          <div className="d-hint">Added once to an installment that goes overdue. Shown at checkout.</div>
+        </div>
+        <div className="col-12 d-field mb-0" data-field="r-terms">
+          <label htmlFor="r-terms">Your terms for customers <span className="d-optional">optional</span></label>
+          <textarea id="r-terms" className="d-input" rows={3} maxLength={5000} placeholder="e.g. Items are delivered within 3 days of the last payment. Cancellations are refunded minus a 5% fee." value={adv.terms} onChange={(e) => setA("terms", e.target.value)} />
+          <div className="d-hint">Shown at checkout next to PennyVault&apos;s terms. Customers must agree before paying.</div>
+        </div>
+      </div>
+
+      <div className="d-form-actions">
+        <button type="submit" className="d-btn primary" disabled={busy}>{busy ? "Saving..." : "Save installments settings"}</button>
+      </div>
+    </form>
+  );
+}
+
+// ==================================================================== allowed websites
+
+export function DomainsCard() {
+  const { me, setMerchant, toast } = useDashboard();
+  const [domains, setDomains] = useState<string[]>(me.merchant.allowedDomains ?? []);
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const save = async (next: string[], message: string) => {
+    setBusy(true);
+    try {
+      const res = await api<{ domains: string[]; merchant: Merchant }>("/v1/merchant/domains", { method: "PUT", body: { domains: next } });
+      setDomains(res.domains);
+      setMerchant(res.merchant);
+      toast(message);
+      return true;
+    } catch (err) {
+      const e = err as ApiError;
+      const details = (e.details ?? {}) as Record<string, string>;
+      const firstBad = Object.values(details)[0];
+      void showFieldErrors([{ field: "d-new", label: "Website", message: firstBad ?? e.message }]);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const add = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const v = input.trim();
+    if (!v) return void showFieldErrors([{ field: "d-new", label: "Website", message: "Enter your website, e.g. shop.com" }]);
+    if (await save([...domains, v], "Website added")) setInput("");
+  };
+
+  const remove = async (d: string) => {
+    const ok = await confirmAction(`Remove ${d}?`, "The installments button stops working on this website straight away.", "Remove website");
+    if (ok) await save(domains.filter((x) => x !== d), "Website removed");
+  };
+
+  return (
+    <div className="d-card d-card-body">
+      <h4 className="mb-1">Your websites</h4>
+      <p className="fs-14">The installments button only works on these websites, so nobody can use your key on theirs. Add each address customers use (with and without www).</p>
+      {domains.length === 0 ? (
+        <div className="d-note mb-3"><i className="fa-regular fa-circle-info"></i> No websites yet: the button won&apos;t show anywhere until you add one.</div>
+      ) : (
+        <ul className="d-domain-list">
+          {domains.map((d) => (
+            <li key={d}>
+              <i className={`fa-regular ${d.startsWith("http://") ? "fa-laptop-code" : "fa-globe"}`}></i>
+              <span>{d}</span>
+              {d.startsWith("http://") && <span className="d-badge">testing only</span>}
+              <button type="button" className="d-icon-btn sm" aria-label={`Remove ${d}`} disabled={busy} onClick={() => void remove(d)}>
+                <i className="fa-regular fa-xmark"></i>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form className="d-inline-add" noValidate onSubmit={add} data-field="d-new">
+        <input id="d-new" className="d-input" placeholder="shop.com" aria-label="Website address" value={input} onChange={(e) => setInput(e.target.value)} disabled={busy || domains.length >= 10} />
+        <button type="submit" className="d-btn" disabled={busy || domains.length >= 10}>Add</button>
+      </form>
+      <div className="d-hint">Testing locally? Add http://localhost:PORT (it only works with your sandbox key).</div>
+    </div>
+  );
+}
+
+// ==================================================================== price protection
+
+const PRICE_SOURCES: { v: PriceSource; title: string; text: string; icon: string; tag?: string }[] = [
+  { v: "CATALOG_ONLY", title: "Only items from my catalog", text: "Prices always come from your PennyVault catalog. Shoppers can't change them.", icon: "fa-box", tag: "Recommended" },
+  { v: "SERVER_SESSION", title: "Only checkouts my server creates", text: "Your server sends each price with your secret key. Safest; needs a developer.", icon: "fa-server" },
+  { v: "PAGE_PRICE_WITH_LIMITS", title: "Prices from my web pages", text: "Reads data-price from your page, within your largest price. Shoppers could edit it, so check each new plan before handing over the item.", icon: "fa-triangle-exclamation" },
+];
+
+export function PriceProtectionCard() {
+  const { toast } = useDashboard();
+  const { rules, setRules, error } = useRules();
+  const [busy, setBusy] = useState(false);
+
+  const pick = async (v: PriceSource) => {
+    if (!rules || v === rules.priceSource) return;
+    if (v === "PAGE_PRICE_WITH_LIMITS") {
+      const ok = await confirmAction(
+        "Allow prices from your web pages?",
+        "Anyone can edit a price in their browser. PennyVault limits it to your largest price, but you must check the price on every new plan before releasing the item.",
+        "Allow page prices",
+      );
+      if (!ok) return;
+    }
+    setBusy(true);
+    try {
+      const res = await api<{ settings: PlanRules }>("/v1/merchant/rules", { method: "PUT", body: { priceSource: v } });
+      setRules(res.settings);
+      toast("Price protection updated");
+    } catch (err) {
+      void showError((err as ApiError).message, "Couldn't change price protection");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="d-card d-card-body">
+      <h4 className="mb-1">Price protection</h4>
+      <p className="fs-14">Where the installments button gets its price from.</p>
+      {error && <p className="fs-14">{error}</p>}
+      <div className="d-radio-cards" role="radiogroup" aria-label="Price protection">
+        {PRICE_SOURCES.map((o) => (
+          <button
+            key={o.v}
+            type="button"
+            role="radio"
+            aria-checked={rules?.priceSource === o.v}
+            className={rules?.priceSource === o.v ? "active" : undefined}
+            disabled={!rules || busy}
+            onClick={() => void pick(o.v)}
+          >
+            <i className={`fa-regular ${o.icon}`}></i>
+            <span>
+              <b>
+                {o.title} {o.tag && <span className="d-badge green ms-1">{o.tag}</span>}
+              </b>
+              <small>{o.text}</small>
+            </span>
+          </button>
+        ))}
+      </div>
+      {rules?.priceSource === "PAGE_PRICE_WITH_LIMITS" && (
+        <div className="d-hint mt-2">
+          Largest price: set in <Link className="d-link" href="/dashboard/settings#products">Settings → Products</Link>.
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ==================================================================== keys + script tag
+
+export function KeysCard() {
+  const { me, toast } = useDashboard();
+  const [keys, setKeys] = useState<ApiKeyView[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [revealed, setRevealed] = useState<{ publicKey: string; secretKey: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const canRoll = me.user.role === "OWNER" || me.user.role === "ADMIN" || me.user.role === "DEVELOPER";
+
+  useEffect(() => {
+    api<ApiKeyView[]>("/v1/merchant/keys")
+      .then(setKeys)
+      .catch((e: ApiError) => setError(e.message));
+  }, []);
+  const test = keys?.find((k) => k.mode === "test");
+
+  const roll = async () => {
+    const ok = await confirmAction(
+      "Create new sandbox keys?",
+      "Your current sandbox keys stop working straight away. Update the script tag on your test site and any server code that uses the secret key.",
+      "Create new keys",
+    );
+    if (!ok) return;
+    setBusy(true);
+    try {
+      const res = await api<{ publicKey: string; secretKey: string }>("/v1/merchant/keys/roll", { body: { mode: "test" } });
+      setKeys(await api<ApiKeyView[]>("/v1/merchant/keys"));
+      setRevealed(res);
+    } catch (e) {
+      void showError((e as ApiError).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <div className="d-card d-card-body mb-3">
+        <h4 className="mb-1">Script tag</h4>
+        <p className="fs-14">Paste before <code className="pv-inline">&lt;/body&gt;</code> on your website. It powers every PennyVault product you turn on.</p>
+        <CopyCode code={widgetSnippet(test?.publicKey ?? "pk_test_...")} />
+        <Link href="/docs#install" className="d-link fs-14 d-inline-block mt-3">Platform guides <i className="fa-regular fa-arrow-right"></i></Link>
+      </div>
+      <div className="d-card d-card-body">
+        <div className="d-flex align-items-center justify-content-between gap-2 mb-3">
+          <h4 className="mb-0">API keys</h4>
+          {canRoll && (
+            <button type="button" className="d-btn sm" onClick={() => void roll()} disabled={busy || !test}>
+              <i className="fa-regular fa-rotate"></i> New keys
+            </button>
+          )}
+        </div>
+        {error && <p className="fs-14">{error}</p>}
+        <div className="d-field">
+          <label>Public key (sandbox)</label>
+          <div className="d-key"><span>{test?.publicKey ?? "Loading..."}</span></div>
+        </div>
+        <div className="d-field mb-0">
+          <label>Secret key (sandbox)</label>
+          <div className="d-key"><span>{test?.secretKeyHint ?? "Loading..."}</span></div>
+          <div className="d-hint"><i className="fa-regular fa-triangle-exclamation me-1" style={{ color: "var(--d-amber)" }}></i>Never put your secret key in website code.</div>
+        </div>
+      </div>
+
+      <Modal
+        open={revealed !== null}
+        title="Your new sandbox keys"
+        onClose={() => {
+          setRevealed(null);
+          toast("New keys are active");
+        }}
+        footer={
+          <button type="button" className="d-btn primary" onClick={() => { setRevealed(null); toast("New keys are active"); }}>
+            I&apos;ve saved my secret key
+          </button>
+        }
+      >
+        {revealed && (
+          <>
+            <div className="d-note warn mb-3"><i className="fa-regular fa-eye"></i> Copy the secret key now. For your safety we only show it once.</div>
+            <div className="d-field">
+              <label>Public key</label>
+              <CopyCode code={revealed.publicKey} />
+            </div>
+            <div className="d-field mb-0">
+              <label>Secret key</label>
+              <CopyCode code={revealed.secretKey} />
+            </div>
+          </>
+        )}
+      </Modal>
+    </>
+  );
+}

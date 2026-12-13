@@ -1,0 +1,16 @@
+{
+  "name": "pennyvault-widget",
+  "private": true,
+  "version": "1.0.0",
+  "description": "pv.js: the script tag merchants put on their website",
+  "scripts": {
+    "build": "node build.mjs",
+    "build:prod": "node build.mjs --prod",
+    "watch": "node build.mjs --watch",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "typescript": "^5.9.0"
+  }
+}

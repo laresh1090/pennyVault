@@ -196,7 +196,21 @@ checkoutRouter.get('/sessions/:id', async (req, res) => {
       expiresAt: s.expiresAt,
       returnUrl: s.pageUrl,
     },
-    store: { name: s.merchant.businessName, logoUrl: s.merchant.logoUrl, releasePolicy: s.merchant.rules.releasePolicy },
+    store: {
+      name: s.merchant.businessName,
+      logoUrl: s.merchant.logoUrl,
+      releasePolicy: s.merchant.rules.releasePolicy,
+      contact: s.merchant.supportEmail ?? s.merchant.email,
+    },
+    // The same rules the agreement is written from, for the checkout's "key points".
+    terms: {
+      lateFeeKobo: s.merchant.rules.lateFeeKobo,
+      graceDays: s.merchant.rules.graceDays,
+      earlyPayoffDiscountBps: s.merchant.rules.earlyPayoffDiscountBps,
+      reminderDaysBefore: s.merchant.rules.reminderDaysBefore,
+      retryDays: s.merchant.rules.retryDays,
+      hasStoreTerms: Boolean(s.merchant.rules.termsText?.trim()),
+    },
     plans: quotes.map(publicQuote),
     tenure: chosen?.tenure ?? null,
     agreement: agreement && { version: agreement.version, title: agreement.title, sections: agreement.sections, consent: agreement.consent, hash: agreement.hash },

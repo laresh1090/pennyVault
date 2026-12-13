@@ -109,6 +109,13 @@ export function homeFor(merchant: Merchant): string {
 /** Money from the API is a string of minor units (kobo, cents): "1250000" = ₦12,500. */
 export type Minor = string;
 
+/** Per-item plan settings; anything missing uses the store's rules. */
+export interface PlanOptions {
+  tenures?: number[];
+  markupBpsByTenure?: Record<string, number>;
+  minFirstPaymentBps?: number;
+}
+
 export interface CatalogItem {
   id: string;
   name: string;
@@ -116,8 +123,49 @@ export interface CatalogItem {
   priceKobo: Minor;
   imageUrl: string | null;
   active: boolean;
+  /** manual = typed in the dashboard; website = read from the merchant's product page */
+  source: "manual" | "website";
+  pageUrl: string | null;
+  needsReview: boolean;
+  reviewReason: "new" | "price_drop" | null;
+  /** a big price drop read from the page, waiting for approval */
+  pendingPriceKobo: Minor | null;
+  planOptions: PlanOptions | null;
+  variants: { name: string | null; sku: string | null; priceKobo: Minor }[];
+  lastCheckedAt: string | null;
+  lastSeenAt: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ImportProgress {
+  status: "running" | "done" | "failed";
+  site: string;
+  found: number;
+  checked: number;
+  added: number;
+  updated: number;
+  skipped: number;
+  message?: string;
+  startedAt: string;
+  finishedAt?: string;
+}
+
+export type Discovery = "OFF" | "REVIEW" | "AUTO";
+
+export interface AgreementSection {
+  heading: string;
+  paragraphs: string[];
+  table?: [string, string][];
+}
+
+export interface Agreement {
+  version: string;
+  title: string;
+  sections: AgreementSection[];
+  consent: string;
+  text?: string;
+  hash: string;
 }
 
 export type PriceSource = "CATALOG_ONLY" | "PAGE_PRICE_WITH_LIMITS" | "SERVER_SESSION";
@@ -134,6 +182,7 @@ export interface PlanRules {
   lateFeeKobo: Minor;
   releasePolicy: "ON_FIRST_PAYMENT" | "ON_FULL_PAYMENT" | "MERCHANT_DECIDES";
   priceSource: PriceSource;
+  discovery: Discovery;
   termsText: string | null;
 }
 

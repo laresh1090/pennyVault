@@ -5,11 +5,11 @@ No dependencies.
 
 ```bash
 cd demo-shop
-npm start            # http://localhost:5500
+npm start            # http://localhost:5600 (5500 is often taken by VS Code Live Server)
 ```
 
-1. In the PennyVault dashboard: **Settings → Integration → Your websites**, add `http://localhost:5500`.
-2. Open http://localhost:5500/admin, paste your **public key** (`pk_test_...`) and save.
+1. In the PennyVault dashboard: **Settings → Integration → Your websites**, add `http://localhost:5600`.
+2. Open http://localhost:5600/admin, paste your **public key** (`pk_test_...`) and save.
 3. Build the widget once (`cd widget && npm install && npm run build`) so `http://localhost:3000/v1/pv.js` exists.
 4. Open the product pages. Each one publishes its product differently (see the blue box on each page).
 5. In PennyVault → **Products → Needs review**, approve the items the widget found.

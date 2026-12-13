@@ -39,6 +39,7 @@ export type Unavailable =
   | 'server_sessions_only'
   | 'unknown_product'
   | 'pending_review'
+  | 'price_changed'
   | 'hidden'
   | 'no_price'
   | 'price_below_minimum'
@@ -48,12 +49,23 @@ export type Unavailable =
   | 'currency_mismatch'
   | 'page_not_allowed';
 
+/**
+ * Items the store still has to look at. A big price drop is held until approved, and until then
+ * we can't quote either price: the old one overcharges the buyer, the new one may be a mistake.
+ */
+function waiting(p: Product): Unavailable | null {
+  if (p.needsReview && p.reviewReason === 'new') return 'pending_review';
+  if (p.pendingPriceKobo != null) return 'price_changed';
+  return null;
+}
+
 const MESSAGES: Record<Unavailable, string> = {
   not_enabled: "This store hasn't finished setting up installments.",
   live_not_approved: "This store's installments aren't live yet.",
   server_sessions_only: 'This store creates installment checkouts from its own server.',
   unknown_product: "This item isn't in the store's installment catalog.",
   pending_review: 'The store is still reviewing this item for installments.',
+  price_changed: "This item's price just changed. Installments will be back once the store confirms it.",
   hidden: "The store doesn't offer installments on this item.",
   no_price: "We couldn't find this item's price.",
   price_below_minimum: 'This item costs less than the smallest amount the store offers installments for.',
@@ -154,7 +166,8 @@ export async function resolveItem(w: WidgetKey, input: ResolveInput): Promise<Re
     const p = await db.product.findFirst({ where: { merchantId: w.merchant.id, OR: [{ id: ref }, { sku: ref }] } });
     if (!p) return no('unknown_product');
     if (!p.active) return no('hidden');
-    if (p.needsReview && p.reviewReason === 'new') return no('pending_review');
+    const held = waiting(p);
+    if (held) return no(held);
     return priceQuotes(w, fromProduct(w, p, p.source === 'website' ? 'website' : 'catalog', { ref: norm.variantRef, hint: input.hint }), p);
   }
 
@@ -163,7 +176,8 @@ export async function resolveItem(w: WidgetKey, input: ResolveInput): Promise<Re
     const found = await discoverProduct(w.merchant, w.rules, input.pageUrl, { hintPriceKobo: input.hint?.priceKobo ?? null });
     if (found.ok) {
       const p = found.product;
-      if (p.needsReview && p.reviewReason === 'new') return no('pending_review');
+      const held = waiting(p);
+      if (held) return no(held);
       void touchSeen(p);
       return priceQuotes(w, fromProduct(w, p, 'website', { ref: norm.variantRef, hint: input.hint }), p);
     }

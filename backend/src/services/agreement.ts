@@ -15,7 +15,7 @@ import { createHash } from 'node:crypto';
 import { formatBps, formatLongDate, formatMoney, listDays } from '../lib/format';
 import type { Quote } from './quote';
 
-export const AGREEMENT_VERSION = '2026-12-13.1';
+export const AGREEMENT_VERSION = '2026-12-13.2';
 
 export interface AgreementStore {
   businessName: string;
@@ -145,7 +145,7 @@ export function buildAgreement(input: AgreementInput): Agreement {
     sections.push({ heading: `9. ${shop}'s own terms`, paragraphs: rules.termsText.trim().split(/\n\s*\n/).map((p) => p.trim()) });
   }
 
-  const consent = `I agree to this installment plan with ${shop}, and I allow automatic payments of the amounts above on the dates shown.`;
+  const consent = `I agree to this installment plan with ${shop}, and I allow automatic payments of the amounts and on the dates in my payment schedule.`;
   const title = `Installment agreement: ${itemName}`;
   const text = renderText(title, sections, consent, input.sample === true);
   return { version: AGREEMENT_VERSION, title, sections, consent, text, hash: hashAgreement(text) };

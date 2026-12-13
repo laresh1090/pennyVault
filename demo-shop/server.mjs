@@ -1,7 +1,6 @@
-#!/usr/bin/env node
 /*
  * Kasa Home & Solar: a pretend online shop for trying the PennyVault widget the way a merchant
- * and their shoppers would. No dependencies: `node server.mjs` (port 5500, or PORT=...).
+ * and their shoppers would. No dependencies: `node server.mjs` (port 5600, or PORT=...).
  *
  * Every product page publishes its product a different way, like real shops do:
  *
@@ -293,7 +292,7 @@ function readBody(req) {
  * Start the shop. `state` is kept in memory; pass `persist: true` to load/save state.json.
  * Returns { server, origin, state, close }.
  */
-export async function startDemoShop({ port = 5500, host = 'localhost', state: initial = {}, persist = false } = {}) {
+export async function startDemoShop({ port = 5600, host = '127.0.0.1', state: initial = {}, persist = false } = {}) {
   let state = { ...DEFAULT_STATE, ...initial, prices: { ...(initial.prices ?? {}) } };
   if (persist && fs.existsSync(STATE_FILE)) {
     try {
@@ -368,7 +367,8 @@ export async function startDemoShop({ port = 5500, host = 'localhost', state: in
 
   await new Promise((resolve) => server.listen(port, host, resolve));
   const actual = server.address().port;
-  const shopOrigin = `http://${host}:${actual}`;
+  // Merchants add "http://localhost:PORT" to their websites, so name it that way.
+  const shopOrigin = `http://${host === '127.0.0.1' ? 'localhost' : host}:${actual}`;
   state.origin = shopOrigin;
   return {
     server,
@@ -380,7 +380,7 @@ export async function startDemoShop({ port = 5500, host = 'localhost', state: in
 
 // `node server.mjs`
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const port = Number(process.env.PORT || 5500);
+  const port = Number(process.env.PORT || 5600);
   startDemoShop({ port, persist: true }).then(({ origin }) => {
     console.log(`\n  Kasa Home & Solar (PennyVault demo shop) running at ${origin}`);
     console.log(`  Shop admin (paste your PennyVault key): ${origin}/admin\n`);

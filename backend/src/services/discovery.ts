@@ -76,8 +76,11 @@ export function readVariants(value: Prisma.JsonValue | null): ExtractedVariant[]
 }
 
 /** Is this price one the page actually offers (the item or one of its variants)? */
-export function knownPrice(product: Pick<Product, 'priceKobo' | 'variants'>, priceKobo: bigint): boolean {
-  return product.priceKobo === priceKobo || readVariants(product.variants).some((v) => v.priceKobo === priceKobo);
+export function knownPrice(product: Pick<Product, 'priceKobo' | 'variants'> & { pendingPriceKobo?: bigint | null }, priceKobo: bigint): boolean {
+  // While a drop waits for approval, the page last said the pending price, not the live one: a
+  // shopper seeing the live price again means the shop changed it back, so read the page again.
+  const lastRead = product.pendingPriceKobo ?? product.priceKobo;
+  return lastRead === priceKobo || readVariants(product.variants).some((v) => v.priceKobo === priceKobo);
 }
 
 async function readPage(merchant: MerchantLite, url: string, fetcher: Fetcher): Promise<ExtractedProduct | DiscoverFail> {

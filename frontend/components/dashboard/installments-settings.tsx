@@ -2,19 +2,21 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { api, ApiError, type ApiKeyView, type Merchant, type PlanRules, type PriceSource } from "@/lib/api";
+import { api, ApiError, type Agreement, type ApiKeyView, type Discovery, type Merchant, type PlanRules, type PriceSource } from "@/lib/api";
 import { confirmAction, showError, showFieldErrors, type FieldIssue } from "@/lib/alerts";
 import { currencySymbol, fromMinor, groupDigits, toMinor } from "@/lib/money";
 import { widgetSnippet } from "@/lib/snippet";
 import CopyCode from "@/components/ui/copy-code";
 import Modal from "@/components/ui/modal";
+import AgreementView from "@/components/checkout/agreement-view";
 import { InstallmentsSetup, installmentsFromRules, installmentsPayload, validateInstallments, type InstallmentsForm } from "@/components/onboarding/product-setup";
 import { useDashboard } from "./dashboard-context";
 
 /*
  * Settings for Installments:
- *   Products tab     -> InstallmentsRulesCard (plan lengths, rates, fees, release + price limits, payoff, late fee, terms)
- *   Integration tab  -> DomainsCard, PriceProtectionCard, KeysCard
+ *   Products tab     -> InstallmentsRulesCard (plan lengths, rates, fees, release + price limits, payoff, late fee, terms),
+ *                       AgreementCard (what buyers agree to)
+ *   Integration tab  -> DomainsCard, DiscoveryCard, PriceProtectionCard, KeysCard
  */
 
 function useRules() {
@@ -197,7 +199,7 @@ export function InstallmentsRulesCard() {
         <div className="col-12 d-field mb-0" data-field="r-terms">
           <label htmlFor="r-terms">Your terms for customers <span className="d-optional">optional</span></label>
           <textarea id="r-terms" className="d-input" rows={3} maxLength={5000} placeholder="e.g. Items are delivered within 3 days of the last payment. Cancellations are refunded minus a 5% fee." value={adv.terms} onChange={(e) => setA("terms", e.target.value)} />
-          <div className="d-hint">Shown at checkout next to PennyVault&apos;s terms. Customers must agree before paying.</div>
+          <div className="d-hint">Added to the buyer agreement as its own section. Buyers must accept it before paying.</div>
         </div>
       </div>
 
@@ -279,9 +281,9 @@ export function DomainsCard() {
 // ==================================================================== price protection
 
 const PRICE_SOURCES: { v: PriceSource; title: string; text: string; icon: string; tag?: string }[] = [
-  { v: "CATALOG_ONLY", title: "Only items from my catalog", text: "Prices always come from your PennyVault catalog. Shoppers can't change them.", icon: "fa-box", tag: "Recommended" },
+  { v: "CATALOG_ONLY", title: "Prices PennyVault checks", text: "From your Products list: read from your website by our server, or added by you. Shoppers can't change them.", icon: "fa-shield-check", tag: "Recommended" },
   { v: "SERVER_SESSION", title: "Only checkouts my server creates", text: "Your server sends each price with your secret key. Safest; needs a developer.", icon: "fa-server" },
-  { v: "PAGE_PRICE_WITH_LIMITS", title: "Prices from my web pages", text: "Reads data-price from your page, within your largest price. Shoppers could edit it, so check each new plan before handing over the item.", icon: "fa-triangle-exclamation" },
+  { v: "PAGE_PRICE_WITH_LIMITS", title: "Also prices written on my buttons", text: "For pages we can't read: uses data-price from the button, within your largest price. Shoppers could edit it, so check each new plan before handing over the item.", icon: "fa-triangle-exclamation" },
 ];
 
 export function PriceProtectionCard() {
@@ -342,6 +344,98 @@ export function PriceProtectionCard() {
           Largest price: set in <Link className="d-link" href="/dashboard/settings#products">Settings → Products</Link>.
         </div>
       )}
+    </div>
+  );
+}
+
+// ==================================================================== products found on the website
+
+const DISCOVERY: { v: Discovery; title: string; text: string; icon: string; tag?: string }[] = [
+  { v: "REVIEW", title: "Ask me first", text: "Products we find on your website wait in Products → Needs review until you choose to offer them.", icon: "fa-hand", tag: "Recommended" },
+  { v: "AUTO", title: "Offer them straight away", text: "Every product we find is offered on installments, within your price limits. Big price drops still wait for you.", icon: "fa-bolt" },
+  { v: "OFF", title: "Don't look for products", text: "Only items you add yourself in Products are offered.", icon: "fa-ban" },
+];
+
+export function DiscoveryCard() {
+  const { toast } = useDashboard();
+  const { rules, setRules, error } = useRules();
+  const [busy, setBusy] = useState(false);
+
+  const pick = async (v: Discovery) => {
+    if (!rules || v === rules.discovery) return;
+    setBusy(true);
+    try {
+      const res = await api<{ settings: PlanRules }>("/v1/merchant/rules", { method: "PUT", body: { discovery: v } });
+      setRules(res.settings);
+      toast("Saved");
+    } catch (err) {
+      void showError((err as ApiError).message, "Couldn't save");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="d-card d-card-body">
+      <h4 className="mb-1">Products on your website</h4>
+      <p className="fs-14">
+        The script tag reads each product page your shoppers visit (name, price, picture), and our server checks the price. You don&apos;t type products in twice.
+      </p>
+      {error && <p className="fs-14">{error}</p>}
+      <div className="d-radio-cards" role="radiogroup" aria-label="Products on your website">
+        {DISCOVERY.map((o) => (
+          <button key={o.v} type="button" role="radio" aria-checked={rules?.discovery === o.v} className={rules?.discovery === o.v ? "active" : undefined} disabled={!rules || busy} onClick={() => void pick(o.v)}>
+            <i className={`fa-regular ${o.icon}`}></i>
+            <span>
+              <b>
+                {o.title} {o.tag && <span className="d-badge green ms-1">{o.tag}</span>}
+              </b>
+              <small>{o.text}</small>
+            </span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ==================================================================== buyer agreement
+
+export function AgreementCard() {
+  const [agreement, setAgreement] = useState<Agreement | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const open = async () => {
+    setLoading(true);
+    try {
+      const res = await api<{ agreement: Agreement }>("/v1/merchant/agreement/preview");
+      setAgreement(res.agreement);
+    } catch (e) {
+      void showError((e as ApiError).message, "Couldn't load the agreement");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="d-card d-card-body mt-3">
+      <h4 className="mb-1">Buyer agreement</h4>
+      <p className="fs-14">
+        Before the first payment, buyers read and accept an installment agreement. PennyVault writes it from the plan they choose and your settings above: what they pay and when,
+        automatic payments, late fees, when they get the item, paying early, refunds, and your own terms. We keep a copy of the exact text each buyer accepted.
+      </p>
+      <ul className="d-plain-list fs-14 mb-3">
+        <li><i className="fa-regular fa-circle-check id-color"></i> Says clearly that the plan is with your business, and PennyVault collects the payments</li>
+        <li><i className="fa-regular fa-circle-check id-color"></i> Buyers tick a box to accept it and allow automatic payments</li>
+        <li><i className="fa-regular fa-circle-check id-color"></i> Updates by itself when you change your settings</li>
+      </ul>
+      <button type="button" className="d-btn" onClick={() => void open()} disabled={loading}>
+        <i className={`fa-regular ${loading ? "fa-spinner fa-spin" : "fa-file-contract"}`}></i> Preview what buyers see
+      </button>
+
+      <Modal open={agreement !== null} title="Buyer agreement (preview)" width={720} onClose={() => setAgreement(null)} footer={<button type="button" className="d-btn primary" onClick={() => setAgreement(null)}>Close</button>}>
+        {agreement && <AgreementView agreement={agreement} sample />}
+      </Modal>
     </div>
   );
 }

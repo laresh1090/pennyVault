@@ -132,8 +132,9 @@ describe('products found on the website', () => {
     shop.state.prices = { 'solar-inverter-5kva': 500000 }; // ₦1,250,000 → ₦500,000
     const checked = await json.post(m.agent, `/v1/merchant/catalog/${item.id}/recheck`);
     expect(checked.body.item).toMatchObject({ priceKobo: '125000000', pendingPriceKobo: '50000000', needsReview: true, reviewReason: 'price_drop' });
-    // still sold at the old price while waiting
-    expect((await resolve({ pageUrl: page('solar-inverter-5kva') })).body.item.priceKobo).toBe('125000000');
+    // paused while waiting: the old price would overcharge, the new one may be a mistake
+    const paused = await resolve({ pageUrl: page('solar-inverter-5kva') });
+    expect(paused.body).toMatchObject({ available: false, reason: 'price_changed' });
     expect((await json.post(m.agent, `/v1/merchant/catalog/${item.id}/approve`)).body.item).toMatchObject({ priceKobo: '50000000', pendingPriceKobo: null, needsReview: false });
 
     shop.state.prices = { 'solar-inverter-5kva': 1300000 };

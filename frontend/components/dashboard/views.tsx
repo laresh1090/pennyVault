@@ -7,7 +7,7 @@ import { showError, showFieldErrors, type FieldIssue } from "@/lib/alerts";
 import { countryByCode, currencyByCode } from "@/lib/geo";
 import { OUTLET_KINDS, WEEKDAYS } from "@/components/onboarding/product-setup";
 import { PRODUCT_KEYS, PRODUCT_META, useDashboard } from "./dashboard-context";
-import { DomainsCard, InstallmentsRulesCard, KeysCard, PriceProtectionCard } from "./installments-settings";
+import { AgreementCard, DiscoveryCard, DomainsCard, InstallmentsRulesCard, KeysCard, PriceProtectionCard } from "./installments-settings";
 
 /*
  * Dashboard pages (residem/app.html). Plans, customers, payments, affiliates and reports have no
@@ -653,7 +653,12 @@ function ProductsPane() {
           );
         })}
       </div>
-      {installmentsOn && <InstallmentsRulesCard />}
+      {installmentsOn && (
+        <>
+          <InstallmentsRulesCard />
+          <AgreementCard />
+        </>
+      )}
     </div>
   );
 }
@@ -670,6 +675,7 @@ function IntegrationPane() {
         {installmentsOn ? (
           <>
             <div className="mb-3"><DomainsCard /></div>
+            <div className="mb-3"><DiscoveryCard /></div>
             <PriceProtectionCard />
           </>
         ) : (

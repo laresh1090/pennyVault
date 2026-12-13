@@ -8,11 +8,10 @@ import AgreementView from "./agreement-view";
 
 /*
  * The buyer's checkout, opened by the widget (overlay on the shop, or a new tab on phones).
- * A short journey, one decision per step:
- *   1. Plan       how many months, and what that costs
- *   2. Payments   every date and amount, and how they're collected
- *   3. Agreement  the key points in plain words, the full text, and consent
- *   4. Confirm    a last look before verifying and paying (verification and payment are M4)
+ * Two short steps, so it fits without scrolling:
+ *   1. Choose a plan   (all payment dates in a pop-up)
+ *   2. Review & agree  (the key terms, consent; the full agreement in a pop-up)
+ * Verifying the buyer and paying the first installment come next (M4).
  */
 
 interface PlanView {
@@ -54,7 +53,7 @@ interface CheckoutData {
   agreement: Agreement | null;
 }
 
-const STEPS = ["Plan", "Payments", "Agreement", "Confirm"] as const;
+const STEP_TITLES = ["Choose your plan", "Review and agree"] as const;
 
 function safeOrigin(url: string): string | null {
   try {
@@ -65,22 +64,14 @@ function safeOrigin(url: string): string | null {
 }
 
 const DATE = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
-const LONG_DATE = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 const shortDate = (iso: string) => DATE.format(new Date(`${iso}T00:00:00Z`));
-const longDate = (iso: string) => LONG_DATE.format(new Date(`${iso}T00:00:00Z`));
 const pct = (bps: number) => `${Number((bps / 100).toFixed(2))}%`;
 const minus = (a: Minor, b: Minor) => String(Number(a) - Number(b));
 
-/** [3, 1] -> "3 days and 1 day" */
-function days(list: number[], order: "asc" | "desc"): string {
-  const sorted = [...list].sort((a, b) => (order === "asc" ? a - b : b - a)).map((d) => `${d} day${d === 1 ? "" : "s"}`);
-  return sorted.length > 1 ? `${sorted.slice(0, -1).join(", ")} and ${sorted[sorted.length - 1]}` : (sorted[0] ?? "");
-}
-
-const RELEASE: Record<ReleasePolicy, { title: string; text: string }> = {
-  ON_FIRST_PAYMENT: { title: "You get it after today's payment", text: "The store gives you the item once your first payment goes through. You keep paying the rest monthly." },
-  ON_FULL_PAYMENT: { title: "You get it after your last payment", text: "The store keeps the item for you and hands it over once every payment is made." },
-  MERCHANT_DECIDES: { title: "The store will tell you when", text: "The store decides when you can collect the item. Ask them before you pay if you're not sure." },
+const RELEASE: Record<ReleasePolicy, string> = {
+  ON_FIRST_PAYMENT: "You get the item after today's payment.",
+  ON_FULL_PAYMENT: "The store hands over the item after your last payment.",
+  MERCHANT_DECIDES: "The store will tell you when you can collect the item.",
 };
 
 export default function CheckoutView() {
@@ -88,13 +79,13 @@ export default function CheckoutView() {
   const [data, setData] = useState<CheckoutData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tenure, setTenure] = useState<number | null>(null);
-  const [step, setStep] = useState(0);
+  const [step, setStep] = useState<0 | 1>(0);
   const [agreed, setAgreed] = useState(false);
-  const [fullText, setFullText] = useState(false);
+  const [popup, setPopup] = useState<"schedule" | "agreement" | null>(null);
   const [loadingPlan, setLoadingPlan] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
   const [framed, setFramed] = useState(false);
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const headingRef = useRef<HTMLHeadingElement>(null);
+  const headingRef = useRef<HTMLDivElement>(null);
 
   // Inside the shop's overlay the page is see-through, so the shop stays visible behind the card.
   useEffect(() => {
@@ -131,9 +122,8 @@ export default function CheckoutView() {
     void load();
   }, [load]);
 
-  // Each step starts at the top, with its heading announced to screen readers.
+  // Announce the new step to screen readers.
   useEffect(() => {
-    bodyRef.current?.scrollTo({ top: 0 });
     headingRef.current?.focus({ preventScroll: true });
   }, [step]);
 
@@ -176,8 +166,7 @@ export default function CheckoutView() {
   }
 
   const { session: s, store, terms } = data;
-  const cur = s.currency;
-  const m = (v: Minor) => moneyExact(v, cur);
+  const m = (v: Minor) => moneyExact(v, s.currency);
   const plan = data.plans.find((p) => p.tenure === tenure) ?? null;
   const test = s.mode === "test";
 
@@ -194,127 +183,65 @@ export default function CheckoutView() {
     );
   }
 
-  const today = plan.schedule[0];
   const rest = plan.schedule.slice(1);
-  const added = minus(plan.customerTotalKobo, s.priceKobo);
-  const shortest = Math.min(...data.plans.map((p) => p.tenure));
+  const first = rest[0];
+  const last = rest[rest.length - 1];
   const longest = Math.max(...data.plans.map((p) => p.tenure));
-  const release = RELEASE[store.releasePolicy] ?? RELEASE.MERCHANT_DECIDES;
-
-  const next = () => setStep((n) => Math.min(n + 1, STEPS.length - 1));
-  const back = () => setStep((n) => Math.max(n - 1, 0));
-
-  const footer = (() => {
-    switch (step) {
-      case 0:
-        return { label: `Continue with ${plan.tenure} months`, onClick: next, disabled: loadingPlan };
-      case 1:
-        return { label: "Continue", onClick: next, disabled: false };
-      case 2:
-        return { label: "I agree, continue", onClick: next, disabled: !agreed || loadingPlan || !data.agreement };
-      default:
-        return { label: `Pay ${m(plan.firstChargeKobo)} today`, onClick: () => undefined, disabled: true };
-    }
-  })();
 
   return (
     <Shell
       onClose={close}
       store={store.name}
       test={test}
-      bodyRef={bodyRef}
-      progress={
-        <div className="pv-co-steps" aria-label={`Step ${step + 1} of ${STEPS.length}: ${STEPS[step]}`}>
-          {STEPS.map((label, i) => (
-            <button
-              key={label}
-              type="button"
-              className={i === step ? "now" : i < step ? "done" : undefined}
-              disabled={i > step}
-              aria-current={i === step ? "step" : undefined}
-              onClick={() => i < step && setStep(i)}
-            >
-              <span className="pv-co-step-dot">{i < step ? <i className="fa-regular fa-check"></i> : i + 1}</span>
-              <span className="pv-co-step-label">{label}</span>
-            </button>
-          ))}
-        </div>
-      }
+      stepLabel={`Step ${step + 1} of 2 · ${STEP_TITLES[step]}`}
+      headingRef={headingRef}
       footer={
         <>
-          {step > 0 && (
-            <button type="button" className="pv-co-back" onClick={back}>
-              <i className="fa-regular fa-arrow-left"></i> Back
+          {step === 1 && (
+            <button type="button" className="pv-co-back" onClick={() => setStep(0)} aria-label="Back to plans">
+              <i className="fa-regular fa-arrow-left"></i>
             </button>
           )}
-          <button type="button" className="btn-main pv-co-next-btn" disabled={footer.disabled} onClick={footer.onClick}>
-            {footer.label}
-            {step < 3 && <i className="fa-regular fa-arrow-right ms-2"></i>}
-          </button>
+          {step === 0 ? (
+            <button type="button" className="btn-main pv-co-next-btn" disabled={loadingPlan} onClick={() => setStep(1)}>
+              Continue <i className="fa-regular fa-arrow-right ms-2"></i>
+            </button>
+          ) : (
+            <button type="button" className="btn-main pv-co-next-btn" disabled={!agreed || loadingPlan || !data.agreement} onClick={() => setSubmitted(true)}>
+              Agree and pay {m(plan.firstChargeKobo)}
+            </button>
+          )}
         </>
       }
     >
-      {step > 0 && (
-        <div className="pv-co-mini">
-          <Thumb src={s.itemImageUrl} small />
-          <div>
-            <b>{s.itemName}</b>
-            <span>
-              {m(plan.monthlyChargeKobo)}/month · {plan.tenure} months
-            </span>
-          </div>
-          {step > 1 && (
-            <button type="button" className="pv-co-link ms-auto" onClick={() => setStep(0)}>
-              Change
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* ---------------------------------------------------------------- 1. plan */}
       {step === 0 && (
-        <section>
+        <>
           <div className="pv-co-item">
             <Thumb src={s.itemImageUrl} />
             <div>
-              <span className="pv-co-kicker">You&apos;re buying</span>
               <b>{s.itemName}</b>
-              <span className="pv-co-price">{m(s.priceKobo)}</span>
+              <span>{m(s.priceKobo)}</span>
             </div>
           </div>
-
-          <h2 className="pv-co-title" tabIndex={-1} ref={headingRef}>
-            How would you like to pay?
-          </h2>
-          <p className="pv-co-lead">Pick the number of months. You pay the first part today and the rest is taken automatically each month.</p>
-
           <div className="pv-co-plans" role="radiogroup" aria-label="Plan length">
             {data.plans.map((p) => {
               const on = p.tenure === tenure;
-              const extra = minus(p.customerTotalKobo, s.priceKobo);
               return (
                 <button key={p.tenure} type="button" role="radio" aria-checked={on} className={on ? "active" : undefined} onClick={() => choose(p.tenure)}>
                   <span className="pv-co-radio"></span>
                   <span className="pv-co-plan-main">
-                    <span className="pv-co-plan-top">
-                      <b>{p.tenure} months</b>
-                      {data.plans.length > 1 && p.tenure === longest && <em className="pv-co-tag">Lowest monthly</em>}
-                      {data.plans.length > 1 && p.tenure === shortest && <em className="pv-co-tag green">Least extra cost</em>}
-                    </span>
-                    <span className="pv-co-plan-amount">
+                    <b>
                       {m(p.monthlyChargeKobo)}
-                      <small>/month</small>
+                      <small>/mo</small>
+                    </b>
+                    <span>
+                      {p.tenure} months · {p.markupBps ? `${pct(p.markupBps)} added` : "nothing added"}
                     </span>
-                    <span className="pv-co-plan-detail">
-                      {m(p.firstChargeKobo)} today, then {p.tenure - 1} × {m(p.monthlyChargeKobo)}
-                    </span>
-                    <span className="pv-co-plan-cost">
-                      <span>
-                        Extra cost <b>{Number(extra) > 0 ? `${m(extra)} (${pct(p.markupBps)})` : "None"}</b>
-                      </span>
-                      <span>
-                        Total <b>{m(p.customerTotalKobo)}</b>
-                      </span>
+                  </span>
+                  <span className="pv-co-plan-total">
+                    {data.plans.length > 1 && p.tenure === longest && <em className="pv-co-tag">Lowest monthly</em>}
+                    <span>
+                      Total <b>{m(p.customerTotalKobo)}</b>
                     </span>
                   </span>
                 </button>
@@ -322,186 +249,30 @@ export default function CheckoutView() {
             })}
           </div>
 
-          <div className="pv-co-callout">
-            <i className="fa-regular fa-box-open"></i>
+          <div className="pv-co-glance">
             <div>
-              <b>{release.title}</b>
-              <span>{release.text}</span>
+              <span>Pay today</span>
+              <b className="pv-co-hl">{m(plan.firstChargeKobo)}</b>
+            </div>
+            <div>
+              <span>Then monthly</span>
+              <b>
+                {rest.length} × {m(plan.monthlyChargeKobo)}
+              </b>
+            </div>
+            <div>
+              <span>Last payment</span>
+              <b>{last ? shortDate(last.dueDate) : "Today"}</b>
             </div>
           </div>
-        </section>
+          <button type="button" className="pv-co-link" onClick={() => setPopup("schedule")}>
+            <i className="fa-regular fa-calendar me-1"></i> See all {plan.tenure} payment dates
+          </button>
+        </>
       )}
 
-      {/* ---------------------------------------------------------------- 2. payments */}
       {step === 1 && (
-        <section>
-          <h2 className="pv-co-title" tabIndex={-1} ref={headingRef}>
-            Your payment schedule
-          </h2>
-          <p className="pv-co-lead">
-            {plan.tenure} payments, one today and one each month until {shortDate(plan.schedule[plan.schedule.length - 1].dueDate)}.
-          </p>
-
-          <dl className="pv-co-sum">
-            <div>
-              <dt>Item price</dt>
-              <dd>{m(s.priceKobo)}</dd>
-            </div>
-            <div>
-              <dt>
-                Added by {store.name} for {plan.tenure} months{plan.markupBps ? ` (${pct(plan.markupBps)})` : ""}
-              </dt>
-              <dd>{Number(added) > 0 ? `+ ${m(added)}` : m("0")}</dd>
-            </div>
-            <div className="total">
-              <dt>Total you pay</dt>
-              <dd>{m(plan.customerTotalKobo)}</dd>
-            </div>
-          </dl>
-
-          <ol className="pv-co-timeline">
-            <li className="today">
-              <span className="pv-co-tl-dot"></span>
-              <span className="pv-co-tl-when">
-                <b>Today</b>
-                <small>Payment 1 of {plan.tenure} · you pay now</small>
-              </span>
-              <b className="pv-co-tl-amt">{m(today.chargeKobo)}</b>
-            </li>
-            {rest.map((l) => (
-              <li key={l.sequence}>
-                <span className="pv-co-tl-dot"></span>
-                <span className="pv-co-tl-when">
-                  <b>{longDate(l.dueDate)}</b>
-                  <small>
-                    Payment {l.sequence} of {plan.tenure} · automatic
-                  </small>
-                </span>
-                <b className="pv-co-tl-amt">{m(l.chargeKobo)}</b>
-              </li>
-            ))}
-          </ol>
-
-          <div className="pv-co-facts">
-            <div>
-              <i className="fa-regular fa-credit-card"></i>
-              <span>Later payments are charged to the card or account you pay with today.</span>
-            </div>
-            {terms.reminderDaysBefore.length > 0 && (
-              <div>
-                <i className="fa-regular fa-bell"></i>
-                <span>We email you {days(terms.reminderDaysBefore, "desc")} before each payment.</span>
-              </div>
-            )}
-            <div>
-              <i className="fa-regular fa-hand-holding-dollar"></i>
-              <span>
-                You can pay ahead or settle everything early at any time
-                {terms.earlyPayoffDiscountBps > 0 ? `, and get ${pct(terms.earlyPayoffDiscountBps)} off what's left` : ""}.
-              </span>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* ---------------------------------------------------------------- 3. agreement */}
-      {step === 2 && (
-        <section>
-          <h2 className="pv-co-title" tabIndex={-1} ref={headingRef}>
-            Before you agree
-          </h2>
-          <p className="pv-co-lead">The main points of your agreement with {store.name}, in plain words.</p>
-
-          <ul className="pv-co-points">
-            <li>
-              <i className="fa-regular fa-arrows-rotate"></i>
-              <div>
-                <b>Payments are automatic</b>
-                <span>
-                  {rest.length} more payments of about {m(plan.monthlyChargeKobo)} are taken on their due dates.
-                  {terms.retryDays.length > 0 && ` If one fails, we try again ${days(terms.retryDays, "asc")} later and let you know.`}
-                </span>
-              </div>
-            </li>
-            <li className="warn">
-              <i className="fa-regular fa-triangle-exclamation"></i>
-              <div>
-                <b>If you pay late</b>
-                <span>
-                  {Number(terms.lateFeeKobo) > 0 ? `A ${m(terms.lateFeeKobo)} late fee is added to a missed payment. ` : "There's no late fee. "}
-                  {terms.graceDays > 0
-                    ? `If a payment is still unpaid ${terms.graceDays} days after its date, the store may cancel the plan.`
-                    : "If a payment is missed, the store may cancel the plan."}
-                </span>
-              </div>
-            </li>
-            <li>
-              <i className="fa-regular fa-box-open"></i>
-              <div>
-                <b>{release.title}</b>
-                <span>{release.text}</span>
-              </div>
-            </li>
-            <li>
-              <i className="fa-regular fa-forward"></i>
-              <div>
-                <b>Paying early</b>
-                <span>
-                  Settle the balance any time
-                  {terms.earlyPayoffDiscountBps > 0 ? ` and ${store.name} takes ${pct(terms.earlyPayoffDiscountBps)} off what's left.` : " at no extra cost."}
-                </span>
-              </div>
-            </li>
-            <li>
-              <i className="fa-regular fa-rotate-left"></i>
-              <div>
-                <b>Returns and refunds</b>
-                <span>
-                  Handled by {store.name}
-                  {terms.hasStoreTerms ? ", under its own terms" : ""}. Contact them at {store.contact}.
-                </span>
-              </div>
-            </li>
-            <li>
-              <i className="fa-regular fa-shield-check"></i>
-              <div>
-                <b>Who you&apos;re dealing with</b>
-                <span>
-                  {store.name} sells the item and offers this plan. PennyVault runs the payments; it isn&apos;t the seller and isn&apos;t lending you money.
-                </span>
-              </div>
-            </li>
-          </ul>
-
-          {data.agreement && (
-            <div className="pv-co-terms">
-              <button type="button" className="pv-co-terms-toggle" aria-expanded={fullText} onClick={() => setFullText((v) => !v)}>
-                <i className="fa-regular fa-file-contract"></i> {fullText ? "Hide the full agreement" : "Read the full agreement"}
-                <i className={`fa-regular fa-chevron-${fullText ? "up" : "down"} ms-auto`}></i>
-              </button>
-              {fullText && (
-                <div className="pv-co-terms-body" tabIndex={0}>
-                  <AgreementView agreement={data.agreement} />
-                </div>
-              )}
-            </div>
-          )}
-
-          <label className={`pv-co-agree${agreed ? " on" : ""}`}>
-            <input type="checkbox" checked={agreed} disabled={!data.agreement || loadingPlan} onChange={(e) => setAgreed(e.target.checked)} />
-            <span>{data.agreement?.consent}</span>
-          </label>
-        </section>
-      )}
-
-      {/* ---------------------------------------------------------------- 4. confirm */}
-      {step === 3 && (
-        <section>
-          <h2 className="pv-co-title" tabIndex={-1} ref={headingRef}>
-            Check and confirm
-          </h2>
-          <p className="pv-co-lead">Here&apos;s everything in one place.</p>
-
+        <>
           <dl className="pv-co-sum">
             <div>
               <dt>Item</dt>
@@ -510,15 +281,15 @@ export default function CheckoutView() {
             <div>
               <dt>Plan</dt>
               <dd>
-                {plan.tenure} months · {m(plan.monthlyChargeKobo)}/month
+                {plan.tenure} months · {m(plan.monthlyChargeKobo)}/mo
               </dd>
             </div>
             <div>
-              <dt>Next payment</dt>
-              <dd>{rest[0] ? `${m(rest[0].chargeKobo)} on ${shortDate(rest[0].dueDate)}` : "None"}</dd>
+              <dt>Monthly from</dt>
+              <dd>{first ? shortDate(first.dueDate) : "None"}</dd>
             </div>
             <div>
-              <dt>Total</dt>
+              <dt>Total ({pct(plan.markupBps)} added)</dt>
               <dd>{m(plan.customerTotalKobo)}</dd>
             </div>
             <div className="total">
@@ -527,36 +298,144 @@ export default function CheckoutView() {
             </div>
           </dl>
 
+          <ul className="pv-co-points">
+            <li>
+              <i className="fa-regular fa-arrows-rotate"></i>
+              <span>Monthly payments are charged automatically to the card you use today.</span>
+            </li>
+            <li>
+              <i className="fa-regular fa-triangle-exclamation warn"></i>
+              <span>
+                {Number(terms.lateFeeKobo) > 0 ? `Late payments cost ${m(terms.lateFeeKobo)}. ` : "No late fees. "}
+                {terms.graceDays > 0 ? `After ${terms.graceDays} days unpaid, the store may cancel the plan.` : "A missed payment may cancel the plan."}
+              </span>
+            </li>
+            <li>
+              <i className="fa-regular fa-box-open"></i>
+              <span>
+                {RELEASE[store.releasePolicy] ?? RELEASE.MERCHANT_DECIDES}
+                {terms.earlyPayoffDiscountBps > 0 && ` Pay off early and get ${pct(terms.earlyPayoffDiscountBps)} off.`}
+              </span>
+            </li>
+          </ul>
+
+          <label className={`pv-co-agree${agreed ? " on" : ""}`}>
+            <input type="checkbox" checked={agreed} disabled={!data.agreement || loadingPlan} onChange={(e) => setAgreed(e.target.checked)} />
+            <span>
+              I agree to the{" "}
+              <button
+                type="button"
+                className="pv-co-link inline"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setPopup("agreement");
+                }}
+              >
+                installment agreement
+              </button>{" "}
+              with {store.name} and allow the automatic payments.
+            </span>
+          </label>
+
+        </>
+      )}
+
+      {submitted && (
+        <Popup title="Next: confirm it's you, then pay" onClose={() => setSubmitted(false)}>
           <ol className="pv-co-todo">
             <li>
               <span>1</span>
               <div>
                 <b>Confirm your email or phone</b>
-                <small>We send a short code so the plan is tied to you.</small>
+                <small>A short code ties the plan to you.</small>
               </div>
             </li>
             <li>
               <span>2</span>
               <div>
-                <b>Pay {m(plan.firstChargeKobo)} securely</b>
-                <small>By card or bank through Paystack. Your card is saved for the monthly payments.</small>
+                <b>Pay {m(plan.firstChargeKobo)} with Paystack</b>
+                <small>Your card is saved for the monthly payments.</small>
               </div>
             </li>
           </ol>
+          <p className="pv-co-building">
+            <i className="fa-regular fa-person-digging"></i> These two steps are being built. This {test ? "test " : ""}checkout stops here.
+          </p>
+        </Popup>
+      )}
 
-          <div className="pv-co-building">
-            <i className="fa-regular fa-person-digging"></i>
-            <span>Verification and payment are being built. This {test ? "test " : ""}checkout stops here.</span>
-          </div>
-        </section>
+      {popup === "schedule" && (
+        <Popup title={`Your ${plan.tenure} payments`} onClose={() => setPopup(null)}>
+          <ol className="pv-co-schedule">
+            {plan.schedule.map((l) => (
+              <li key={l.sequence} className={l.sequence === 1 ? "today" : undefined}>
+                <span>{l.sequence === 1 ? "Today" : shortDate(l.dueDate)}</span>
+                <b>{m(l.chargeKobo)}</b>
+              </li>
+            ))}
+          </ol>
+          <p className="pv-co-popup-note">
+            Total {m(plan.customerTotalKobo)}: the {m(s.priceKobo)} price plus {m(minus(plan.customerTotalKobo, s.priceKobo))} added by {store.name}.
+          </p>
+        </Popup>
+      )}
+
+      {popup === "agreement" && data.agreement && (
+        <Popup
+          title={`Installment agreement with ${store.name}`}
+          onClose={() => setPopup(null)}
+          action={
+            <button
+              type="button"
+              className="btn-main w-100"
+              onClick={() => {
+                setAgreed(true);
+                setPopup(null);
+              }}
+            >
+              I agree
+            </button>
+          }
+        >
+          <AgreementView agreement={data.agreement} />
+        </Popup>
       )}
     </Shell>
   );
 }
 
-function Thumb({ src, small }: { src: string | null; small?: boolean }) {
-  const cls = `pv-co-thumb${small ? " sm" : ""}`;
-  return src ? <img className={cls} src={src} alt="" /> : <span className={`${cls} pv-co-ph`}><i className="fa-regular fa-box"></i></span>;
+function Thumb({ src }: { src: string | null }) {
+  return src ? <img className="pv-co-thumb" src={src} alt="" /> : <span className="pv-co-thumb pv-co-ph"><i className="fa-regular fa-box"></i></span>;
+}
+
+/** A pop-up over the checkout card: Esc or the backdrop closes it. */
+function Popup({ title, children, onClose, action }: { title: string; children: React.ReactNode; onClose: () => void; action?: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    ref.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
+  return (
+    <div className="pv-co-popup" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="pv-co-popup-card" role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} ref={ref}>
+        <div className="pv-co-popup-head">
+          <b>{title}</b>
+          <button type="button" className="pv-co-close sm" aria-label="Close" onClick={onClose}>
+            <i className="fa-regular fa-xmark"></i>
+          </button>
+        </div>
+        <div className="pv-co-popup-body">{children}</div>
+        {action && <div className="pv-co-popup-foot">{action}</div>}
+      </div>
+    </div>
+  );
 }
 
 function Shell({
@@ -564,40 +443,40 @@ function Shell({
   onClose,
   store,
   test,
-  progress,
+  stepLabel,
   footer,
-  bodyRef,
+  headingRef,
 }: {
   children: React.ReactNode;
   onClose: () => void;
   store?: string;
   test?: boolean;
-  progress?: React.ReactNode;
+  stepLabel?: string;
   footer?: React.ReactNode;
-  bodyRef?: React.Ref<HTMLDivElement>;
+  headingRef?: React.Ref<HTMLDivElement>;
 }) {
   return (
     <div className="pv-co-wrap">
       <div className="pv-co-card">
         <div className="pv-co-head">
           <img src="/images/pv-icon.svg" alt="" width={28} height={28} />
-          <div>
-            <b>{store ?? "PennyVault"}</b>
-            <span>Pay in installments with PennyVault{test && <em className="pv-co-test">TEST</em>}</span>
+          <div tabIndex={-1} ref={headingRef} className="pv-co-head-text">
+            <b>
+              {store ?? "PennyVault"}
+              {test && <em className="pv-co-test">TEST</em>}
+            </b>
+            <span>{stepLabel ?? "Pay in installments with PennyVault"}</span>
           </div>
           <button type="button" className="pv-co-close" aria-label="Close" onClick={onClose}>
             <i className="fa-regular fa-xmark"></i>
           </button>
         </div>
-        {progress}
-        <div className="pv-co-body" ref={bodyRef}>
-          {children}
-        </div>
+        <div className="pv-co-body">{children}</div>
         {footer && (
           <div className="pv-co-foot">
             <div className="pv-co-actions">{footer}</div>
             <p>
-              <i className="fa-regular fa-lock"></i> Payments by Paystack. PennyVault never sees your full card number.
+              <i className="fa-regular fa-lock"></i> Secured by PennyVault · payments by Paystack
             </p>
           </div>
         )}

@@ -1,0 +1,34 @@
+# ---- dependencies & builds
+node_modules/
+.next/
+out/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+
+# ---- secrets (only the *.example files are committed)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+CREDENTIALS*.txt
+
+# ---- logs & OS clutter
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- editor folders
+.vscode/
+.idea/
+
+# ---- internal planning notes (kept local)
+plans/
+*PLAN*.md
+*.plan.md
+notes/

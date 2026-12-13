@@ -1,0 +1,7 @@
+/* PennyVault colour scheme */
+:root {
+  --primary-color: #0E8F62;
+  --primary-color-rgb: 14, 143, 98;
+  --secondary-color: #E8B04B;
+  --secondary-color-rgb: 232, 176, 75;
+}

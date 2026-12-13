@@ -1,0 +1,125 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import type { Mode } from '@prisma/client';
+import { db } from '../../db';
+import { redis } from '../../redis';
+import { config } from '../../config';
+import { can, merchantCtx } from '../../middleware/auth';
+import { paystack, type PaystackBank } from '../../lib/paystack';
+import { rateLimit } from '../../lib/ratelimit';
+import { audit } from '../../lib/audit';
+import { emailSchema } from '../../lib/validate';
+import { upsertSubaccount } from '../../services/subaccounts';
+import { publicMerchant } from '../../services/views';
+
+// Product setup (rules, affiliate program, Harjota) is in ./products.ts. The rest of the
+// settings API (catalog products, domains, webhooks, team, review)
+// is added when those dashboard pages are built.
+export const merchantSettingsRouter = Router();
+const r = merchantSettingsRouter;
+
+// ================================================================ PROFILE
+
+r.get('/profile', can('read'), (req, res) => {
+  res.json(publicMerchant(merchantCtx(req).merchant));
+});
+
+r.put('/profile', can('settings'), async (req, res) => {
+  const { merchant, user } = merchantCtx(req);
+  const body = z
+    .object({
+      businessName: z.string().trim().min(2).max(120),
+      industry: z.string().trim().max(60).nullable(),
+      phone: z.string().trim().max(30).nullable(),
+      rcNumber: z.string().trim().min(2, 'Enter your RC or BN number').max(30).nullable(),
+      logoUrl: z.string().url().max(500).nullable(),
+      supportEmail: emailSchema.nullable(),
+    })
+    .partial()
+    .parse(req.body);
+
+  const updated = await db.merchant.update({ where: { id: merchant.id }, data: body });
+  await audit({ actorType: 'MERCHANT_USER', actorId: user.id, merchantId: merchant.id, action: 'merchant.profile.update', before: publicMerchant(merchant), after: body, ip: req.ip });
+  res.json(publicMerchant(updated));
+});
+
+// ================================================================ BANK ACCOUNT
+
+r.get('/banks', can('read'), async (_req, res) => {
+  const cached = await redis.get('paystack:banks');
+  if (cached) {
+    res.json(JSON.parse(cached));
+    return;
+  }
+  const banks = (await paystack.listBanks('TEST'))
+    .filter((b: PaystackBank) => b.active)
+    .map((b) => ({ name: b.name, code: b.code }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  await redis.set('paystack:banks', JSON.stringify(banks), 'EX', 24 * 3600);
+  res.json(banks);
+});
+
+const bankSchema = z.object({
+  bankCode: z.string().min(2).max(10),
+  accountNumber: z.string().regex(/^\d{10}$/, 'Account numbers are 10 digits'),
+});
+
+// Paystack's test mode only resolves a few accounts per day, so use the live key for lookups once you have it.
+const lookupMode = (): Mode => (config.PAYSTACK_SECRET_KEY_LIVE ? 'LIVE' : 'TEST');
+
+/** Show the account name before saving, so the merchant can see it's the right account. */
+r.post('/bank/resolve', can('bank'), async (req, res) => {
+  const { merchant } = merchantCtx(req);
+  const body = bankSchema.parse(req.body);
+  await rateLimit(`bank-resolve:${merchant.id}`, 20, 3600);
+  const account = await paystack.resolveAccount(lookupMode(), body.accountNumber, body.bankCode);
+  res.json({ accountName: account.account_name, accountNumber: account.account_number });
+});
+
+/** Save the payout account and create the Paystack subaccount (step 3 of onboarding). */
+r.post('/bank', can('bank'), async (req, res) => {
+  const { merchant, user } = merchantCtx(req);
+  const body = bankSchema.extend({ bankName: z.string().max(100).optional() }).parse(req.body);
+  await rateLimit(`bank-save:${merchant.id}`, 10, 3600);
+
+  const account = await paystack.resolveAccount(lookupMode(), body.accountNumber, body.bankCode);
+  let updated = await db.merchant.update({
+    where: { id: merchant.id },
+    data: {
+      settlementBankCode: body.bankCode,
+      settlementBankName: body.bankName ?? null,
+      settlementAccountNo: body.accountNumber,
+      settlementAccountName: account.account_name,
+    },
+  });
+
+  await upsertSubaccount(updated, 'TEST');
+  if (updated.liveEnabled) await upsertSubaccount(updated, 'LIVE');
+  updated = await db.merchant.findUniqueOrThrow({ where: { id: merchant.id } });
+
+  await audit({
+    actorType: 'MERCHANT_USER',
+    actorId: user.id,
+    merchantId: merchant.id,
+    action: 'merchant.bank.update',
+    before: { accountLast4: merchant.settlementAccountNo?.slice(-4) ?? null, bankCode: merchant.settlementBankCode },
+    after: { accountLast4: body.accountNumber.slice(-4), bankCode: body.bankCode },
+    ip: req.ip,
+  });
+  res.json(publicMerchant(updated));
+});
+
+// ================================================================ API KEYS
+
+r.get('/keys', can('read'), async (req, res) => {
+  const { merchant } = merchantCtx(req);
+  const keys = await db.apiKey.findMany({ where: { merchantId: merchant.id, revokedAt: null } });
+  res.json(
+    keys.map((k) => ({
+      mode: k.mode.toLowerCase(),
+      publicKey: k.publicKey,
+      secretKeyHint: `sk_${k.mode.toLowerCase()}_••••${k.secretLast4}`,
+      createdAt: k.createdAt,
+    })),
+  );
+});

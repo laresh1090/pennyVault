@@ -1,0 +1,617 @@
+// PennyVault database schema
+// After any change run:  npx prisma migrate dev --name what_you_changed
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------- ENUMS
+
+enum Mode {
+  TEST
+  LIVE
+}
+
+enum MerchantStatus {
+  ONBOARDING      // signed up, still setting up
+  PENDING_REVIEW  // submitted, waiting for PennyVault admin
+  ACTIVE          // approved, live mode allowed
+  SUSPENDED       // blocked by admin
+  REJECTED        // review failed (can fix and resubmit)
+}
+
+enum MerchantRole {
+  OWNER
+  ADMIN
+  FINANCE
+  SUPPORT
+  DEVELOPER
+}
+
+enum FeePaidBy {
+  MERCHANT  // PennyVault fee comes out of the merchant's share (default)
+  CUSTOMER  // PennyVault fee is added to what the customer pays
+}
+
+enum ReleasePolicy {
+  ON_FIRST_PAYMENT  // merchant gives the item after the first installment
+  ON_FULL_PAYMENT   // merchant gives the item after the last installment (layaway)
+  MERCHANT_DECIDES  // merchant decides per plan
+}
+
+enum PriceSource {
+  CATALOG_ONLY            // only products saved in PennyVault (safe, default)
+  PAGE_PRICE_WITH_LIMITS  // price read from the web page, within min/max (merchant must check)
+  SERVER_SESSION          // only sessions created by the merchant's server (safest)
+}
+
+enum CheckoutStatus {
+  OPEN             // created, customer choosing a plan
+  VERIFIED         // customer verified their OTP code
+  PAYMENT_PENDING  // sent to Paystack, waiting for result
+  COMPLETED        // first payment succeeded, plan created
+  EXPIRED
+}
+
+enum PlanStatus {
+  ACTIVE
+  OVERDUE
+  COMPLETED  // all installments paid on schedule
+  PAID_OFF   // customer paid everything early
+  DEFAULTED  // overdue longer than the grace period
+  CANCELLED
+}
+
+enum ReleaseStatus {
+  NOT_RELEASED
+  RELEASED
+}
+
+enum InstallmentStatus {
+  UPCOMING   // in the future
+  DUE        // due today
+  FAILED     // automatic charge failed, will retry
+  OVERDUE    // due date passed, not paid
+  PAID
+  WAIVED
+  CANCELLED
+}
+
+enum TxnKind {
+  FIRST_INSTALLMENT
+  INSTALLMENT
+  PAYOFF
+  CARD_CHECK  // small charge to save a new card (refunded)
+}
+
+enum TxnStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum Channel {
+  EMAIL
+  SMS
+}
+
+enum ActorType {
+  SYSTEM
+  ADMIN
+  MERCHANT_USER
+  CUSTOMER
+  API_KEY
+}
+
+enum AdminRole {
+  SUPER_ADMIN
+  OPS
+  FINANCE
+  SUPPORT
+}
+
+// ---------------------------------------------------------------- MERCHANTS
+
+model Merchant {
+  id                     String         @id @default(cuid())
+  businessName           String
+  slug                   String         @unique
+  industry               String?
+  country                String         @default("NG")
+  currency               String         @default("NGN")
+  email                  String
+  phone                  String?
+  rcNumber               String?
+  logoUrl                String?
+  supportEmail           String?
+  status                 MerchantStatus @default(ONBOARDING)
+  liveEnabled            Boolean        @default(false)
+  reviewNote             String?
+  submittedAt            DateTime?
+  approvedAt             DateTime?
+  pvFeeBps               Int            @default(150)
+  pvFeeCapKobo           BigInt?
+  settlementBankCode     String?
+  settlementBankName     String?
+  settlementAccountNo    String?
+  settlementAccountName  String?
+  paystackSubaccountTest String?
+  paystackSubaccountLive String?
+  allowedDomains         String[]       @default([])
+  enabledProducts        String[]       @default([]) // installments | affiliates | harjota, picked at onboarding
+  setupDone              String[]       @default([]) // products whose onboarding setup step is finished
+  createdAt              DateTime       @default(now())
+  updatedAt              DateTime       @updatedAt
+
+  users        MerchantUser[]
+  apiKeys      ApiKey[]
+  rules        PlanRules?
+  products     Product[]
+  checkouts    CheckoutSession[]
+  plans        Plan[]
+  transactions Transaction[]
+  endpoints    WebhookEndpoint[]
+  affiliateProgram AffiliateProgram?
+  harjota          HarjotaWorkspace?
+  outlets          HarjotaOutlet[]
+}
+
+model MerchantUser {
+  id            String       @id @default(cuid())
+  merchantId    String
+  merchant      Merchant     @relation(fields: [merchantId], references: [id])
+  email         String       @unique
+  name          String
+  role          MerchantRole @default(OWNER)
+  passwordHash  String?      // null until an invited user accepts
+  emailVerified Boolean      @default(false)
+  totpSecretEnc String?      // 2FA secret (encrypted); null = 2FA off
+  active        Boolean      @default(true)
+  lastLoginAt   DateTime?
+  createdAt     DateTime     @default(now())
+}
+
+model ApiKey {
+  id            String    @id @default(cuid())
+  merchantId    String
+  merchant      Merchant  @relation(fields: [merchantId], references: [id])
+  mode          Mode
+  publicKey     String    @unique // pk_test_... / pk_live_...  (safe to put on websites)
+  secretKeyHash String    @unique // sha256 of sk_test_... / sk_live_...  (secret never stored)
+  secretLast4   String
+  createdAt     DateTime  @default(now())
+  revokedAt     DateTime?
+
+  @@index([merchantId, mode])
+}
+
+model PlanRules {
+  id                     String        @id @default(cuid())
+  merchantId             String        @unique
+  merchant               Merchant      @relation(fields: [merchantId], references: [id])
+  allowedTenures         Int[]         @default([3, 4, 5, 6])
+  markupBpsByTenure      Json          @default("{}") // {"3":500,"6":1000} = 5% for 3 months, 10% for 6
+  minFirstPaymentBps     Int           @default(0)    // 2000 = first payment at least 20% of total
+  minPriceKobo           BigInt        @default(0)
+  maxPriceKobo           BigInt?
+  feePaidBy              FeePaidBy     @default(MERCHANT)
+  earlyPayoffDiscountBps Int           @default(0)
+  graceDays              Int           @default(14)
+  lateFeeKobo            BigInt        @default(0)
+  releasePolicy          ReleasePolicy @default(ON_FULL_PAYMENT)
+  priceSource            PriceSource   @default(CATALOG_ONLY)
+  reminderDaysBefore     Int[]         @default([3, 1])
+  retryDays              Int[]         @default([1, 3]) // retry failed autopay 1 and 3 days after due date
+  termsText              String?
+  updatedAt              DateTime      @updatedAt
+}
+
+model Product {
+  id         String    @id @default(cuid())
+  merchantId String
+  merchant   Merchant  @relation(fields: [merchantId], references: [id])
+  name       String
+  sku        String?
+  priceKobo  BigInt
+  imageUrl   String?
+  active     Boolean   @default(true)
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  checkouts  CheckoutSession[]
+
+  @@unique([merchantId, sku])
+}
+
+// ---------------------------------------------------------------- CUSTOMERS
+
+model Customer {
+  id              String    @id @default(cuid())
+  mode            Mode
+  email           String
+  phone           String?
+  firstName       String
+  lastName        String
+  emailVerifiedAt DateTime?
+  remindEmail     Boolean   @default(true)
+  remindSms       Boolean   @default(true)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  plans          Plan[]
+  checkouts      CheckoutSession[]
+  transactions   Transaction[]
+  authorizations PaymentAuthorization[]
+
+  @@unique([mode, email])
+  @@index([mode, phone])
+}
+
+model PaymentAuthorization {
+  id                   String    @id @default(cuid())
+  mode                 Mode
+  customerId           String
+  customer             Customer  @relation(fields: [customerId], references: [id])
+  authorizationCodeEnc String    // ENCRYPTED Paystack authorization_code
+  signature            String    // Paystack card fingerprint: same card = same signature
+  last4                String
+  expMonth             String
+  expYear              String
+  cardType             String?
+  bank                 String?
+  reusable             Boolean
+  createdAt            DateTime  @default(now())
+  revokedAt            DateTime?
+  plans                Plan[]
+
+  @@index([customerId, signature])
+}
+
+// ---------------------------------------------------------------- CHECKOUT + PLANS
+
+model CheckoutSession {
+  id                String         @id @default(cuid())
+  merchantId        String
+  merchant          Merchant       @relation(fields: [merchantId], references: [id])
+  mode              Mode
+  source            String         // catalog | page | server
+  productId         String?
+  product           Product?       @relation(fields: [productId], references: [id])
+  itemName          String
+  itemImageUrl      String?
+  priceKobo         BigInt
+  currency          String         @default("NGN")
+  priceFromPage     Boolean        @default(false)
+  pageUrl           String?
+  merchantRef       String?
+  returnUrl         String?
+  status            CheckoutStatus @default(OPEN)
+  tenure            Int?
+  quote             Json?          // frozen numbers the customer agreed to
+  customerDraft     Json?          // name/email/phone before OTP is verified
+  customerId        String?
+  customer          Customer?      @relation(fields: [customerId], references: [id])
+  checkoutTokenHash String?        // proves the verified person is the one paying
+  consent           Json?          // exact terms + autopay consent, time, IP
+  paystackRef       String?
+  expiresAt         DateTime
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+  plan              Plan?
+
+  @@index([merchantId, mode, createdAt])
+  @@index([status, expiresAt])
+}
+
+model Plan {
+  id              String                @id @default(cuid())
+  merchantId      String
+  merchant        Merchant              @relation(fields: [merchantId], references: [id])
+  mode            Mode
+  customerId      String
+  customer        Customer              @relation(fields: [customerId], references: [id])
+  checkoutId      String                @unique
+  checkout        CheckoutSession       @relation(fields: [checkoutId], references: [id])
+  productId       String?
+  itemName        String
+  merchantRef     String?
+  priceFromPage   Boolean               @default(false)
+  priceKobo       BigInt
+  markupKobo      BigInt
+  totalKobo       BigInt
+  tenure          Int
+  status          PlanStatus            @default(ACTIVE)
+  releasePolicy   ReleasePolicy
+  releaseStatus   ReleaseStatus         @default(NOT_RELEASED)
+  amountPaidKobo  BigInt                @default(0)
+  nextDueDate     DateTime?             @db.Date
+  autopay         Boolean               @default(false)
+  authorizationId String?
+  authorization   PaymentAuthorization? @relation(fields: [authorizationId], references: [id])
+  terms           Json                  // copy of merchant rules at purchase time
+  consent         Json
+  notes           String?
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+  completedAt     DateTime?
+  cancelledAt     DateTime?
+
+  installments Installment[]
+  transactions Transaction[]
+
+  @@index([merchantId, mode, status])
+  @@index([customerId])
+  @@index([merchantId, merchantRef])
+}
+
+model Installment {
+  id            String            @id @default(cuid())
+  planId        String
+  plan          Plan              @relation(fields: [planId], references: [id])
+  sequence      Int               // 1, 2, 3...
+  dueDate       DateTime          @db.Date
+  amountKobo    BigInt
+  lateFeeKobo   BigInt            @default(0)
+  status        InstallmentStatus @default(UPCOMING)
+  paidAt        DateTime?
+  attemptCount  Int               @default(0)
+  nextAttemptAt DateTime?
+  transactions  Transaction[]
+
+  @@unique([planId, sequence])
+  @@index([status, dueDate])
+  @@index([status, nextAttemptAt])
+}
+
+// ---------------------------------------------------------------- MONEY
+
+model Transaction {
+  id              String       @id @default(cuid())
+  mode            Mode
+  merchantId      String
+  merchant        Merchant     @relation(fields: [merchantId], references: [id])
+  customerId      String
+  customer        Customer     @relation(fields: [customerId], references: [id])
+  planId          String?
+  plan            Plan?        @relation(fields: [planId], references: [id])
+  installmentId   String?
+  installment     Installment? @relation(fields: [installmentId], references: [id])
+  checkoutId      String?
+  kind            TxnKind
+  status          TxnStatus    @default(PENDING)
+  paystackRef     String       @unique
+  channel         String?
+  amountKobo      BigInt
+  paystackFeeKobo BigInt       @default(0)
+  pvFeeKobo       BigInt       @default(0)
+  merchantNetKobo BigInt       @default(0)
+  refundedKobo    BigInt       @default(0)
+  failureReason   String?
+  needsReview     Boolean      @default(false)
+  reviewNote      String?
+  meta            Json?
+  raw             Json?        // cleaned Paystack response (no card tokens)
+  paidAt          DateTime?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  ledger          LedgerEntry[]
+
+  @@index([merchantId, mode, createdAt])
+  @@index([status, createdAt])
+  @@index([checkoutId])
+}
+
+model LedgerEntry {
+  id            String      @id @default(cuid())
+  mode          Mode
+  transactionId String
+  transaction   Transaction @relation(fields: [transactionId], references: [id])
+  account       String      // CUSTOMER_PAYMENT | PAYSTACK_FEE | PV_REVENUE | MERCHANT_SETTLEMENT | REFUND
+  amountKobo    BigInt      // + money in, - money out. Entries for one payment add up to 0.
+  createdAt     DateTime    @default(now())
+
+  @@index([transactionId])
+  @@index([mode, account, createdAt])
+}
+
+// ---------------------------------------------------------------- MESSAGING
+
+model Notification {
+  id         String    @id @default(cuid())
+  mode       Mode
+  channel    Channel
+  template   String
+  to         String
+  data       Json
+  planId     String?
+  dedupeKey  String    @unique // stops the same message being sent twice
+  status     String    @default("queued") // queued | sent | failed
+  providerId String?
+  error      String?
+  sentAt     DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([status, createdAt])
+  @@index([planId])
+}
+
+model Otp {
+  id         String    @id @default(cuid())
+  target     String
+  purpose    String
+  codeHash   String
+  attempts   Int       @default(0)
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([target, purpose])
+}
+
+// ---------------------------------------------------------------- WEBHOOKS
+
+model WebhookEventIn {
+  id          String    @id @default(cuid())
+  mode        Mode
+  dedupeKey   String    @unique
+  event       String
+  payload     Json
+  receivedAt  DateTime  @default(now())
+  processedAt DateTime?
+  error       String?
+}
+
+model WebhookEndpoint {
+  id         String            @id @default(cuid())
+  merchantId String
+  merchant   Merchant          @relation(fields: [merchantId], references: [id])
+  mode       Mode
+  url        String
+  secretEnc  String
+  events     String[]          @default([])
+  active     Boolean           @default(true)
+  createdAt  DateTime          @default(now())
+  deliveries WebhookDelivery[]
+
+  @@index([merchantId, mode])
+}
+
+model WebhookDelivery {
+  id           String          @id @default(cuid())
+  endpointId   String
+  endpoint     WebhookEndpoint @relation(fields: [endpointId], references: [id])
+  event        String
+  payload      Json
+  attempt      Int             @default(0)
+  status       String          @default("pending") // pending | delivered | failed
+  responseCode Int?
+  lastError    String?
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  @@index([endpointId, createdAt])
+  @@index([status])
+}
+
+// ---------------------------------------------------------------- ADMIN + AUDIT
+
+model AdminUser {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  name          String
+  role          AdminRole
+  passwordHash  String
+  totpSecretEnc String    // 2FA is required for every admin
+  active        Boolean   @default(true)
+  lastLoginAt   DateTime?
+  createdAt     DateTime  @default(now())
+}
+
+model AuditLog {
+  id         String    @id @default(cuid())
+  actorType  ActorType
+  actorId    String?
+  merchantId String?
+  action     String
+  targetType String?
+  targetId   String?
+  before     Json?
+  after      Json?
+  ip         String?
+  createdAt  DateTime  @default(now())
+
+  @@index([merchantId, createdAt])
+  @@index([action, createdAt])
+}
+
+model FeatureFlag {
+  key         String   @id
+  enabled     Boolean  @default(false)
+  description String?
+  updatedAt   DateTime @updatedAt
+}
+
+model ReconciliationRun {
+  id         String   @id @default(cuid())
+  mode       Mode
+  date       DateTime @db.Date
+  checked    Int
+  mismatches Json
+  createdAt  DateTime @default(now())
+
+  @@unique([mode, date])
+}
+
+// ---------------------------------------------------------------- AFFILIATES (program settings)
+
+enum CommissionType {
+  PERCENT          // commissionBps of each sale
+  FIXED            // commissionKobo per sale
+  PER_INSTALLMENT  // commissionBps of each installment as it is collected
+}
+
+enum AffiliateApproval {
+  MANUAL  // merchant approves each applicant
+  AUTO    // anyone who applies is in
+}
+
+enum PayoutSchedule {
+  WEEKLY
+  MONTHLY
+}
+
+model AffiliateProgram {
+  id             String            @id @default(cuid())
+  merchantId     String            @unique
+  merchant       Merchant          @relation(fields: [merchantId], references: [id])
+  programName    String
+  commissionType CommissionType    @default(PERCENT)
+  commissionBps  Int               @default(500)  // 500 = 5%
+  commissionKobo BigInt            @default(0)
+  approval       AffiliateApproval @default(MANUAL)
+  payoutSchedule PayoutSchedule    @default(WEEKLY)
+  holdDays       Int               @default(14)   // commission waits out the refund window
+  cookieDays     Int               @default(30)   // how long a click still earns credit
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+}
+
+// ---------------------------------------------------------------- HARJOTA (profit and loss workspace)
+
+enum OutletKind {
+  SHOP
+  WEBSITE
+  SOCIAL
+  MARKETPLACE
+  PENNYVAULT
+  OTHER
+}
+
+model HarjotaWorkspace {
+  id             String   @id @default(cuid())
+  merchantId     String   @unique
+  merchant       Merchant @relation(fields: [merchantId], references: [id])
+  weekStartsOn   Int      @default(1) // 0 = Sunday, 1 = Monday ... (when the weekly report period starts)
+  reportEmail    String
+  costCategories String[] @default([])
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
+model HarjotaOutlet {
+  id         String     @id @default(cuid())
+  merchantId String
+  merchant   Merchant   @relation(fields: [merchantId], references: [id])
+  name       String
+  kind       OutletKind
+  active     Boolean    @default(true)
+  createdAt  DateTime   @default(now())
+
+  @@index([merchantId])
+}

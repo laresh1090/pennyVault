@@ -1,0 +1,620 @@
+/* ==================================================
+   PennyVault - app-level overrides
+   --------------------------------------------------
+   The template CSS (bootstrap, style, coloring, scheme, pennyvault, pv-dashboard)
+   lives in /public/css and is loaded with <link> tags in app/layout.tsx.
+   Do NOT paste the template CSS in here. Put only your own fixes/overrides
+   below. Use a slightly more specific selector than the template if a rule
+   doesn't take effect.
+   ================================================== */
+
+/* Form-level error/notice box used by the auth pages (login, onboarding, reset). */
+.pv-form-alert {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 12px 14px;
+  border-radius: 10px;
+  font-size: 14px;
+  line-height: 1.5;
+  margin-bottom: 18px;
+  background: rgba(214, 69, 69, 0.08);
+  color: #a33434;
+}
+.pv-form-alert i {
+  margin-top: 3px;
+}
+.pv-form-alert.ok {
+  background: rgba(14, 143, 98, 0.08);
+  color: var(--primary-color);
+}
+
+/* Field-level error message under an input. */
+.pv-field-error {
+  font-size: 13px;
+  color: #a33434;
+  margin-top: 6px;
+}
+
+/* Disabled template buttons. */
+.btn-main[disabled],
+.btn-main:disabled {
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+/* Input with a unit before or after it (₦ 10,000 / 5 %), used by the onboarding setup steps */
+.pv-affix {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--d-line);
+  border-radius: 10px;
+  background: #fff;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+.pv-affix:focus-within {
+  border-color: var(--primary-color);
+  box-shadow: 0 0 0 3px rgba(14, 143, 98, 0.12);
+}
+.pv-affix.is-invalid {
+  border-color: var(--d-red);
+}
+.pv-affix > span {
+  padding: 0 12px;
+  font-size: 14px;
+  color: var(--d-muted);
+  white-space: nowrap;
+}
+.pv-affix > input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  padding: 11px 14px;
+  font-size: 15px;
+  color: var(--d-text);
+}
+.pv-affix > span + input {
+  padding-left: 0;
+}
+.pv-affix > input:has(+ span) {
+  padding-right: 0;
+}
+
+/* Rows of the outlet list */
+.pv-outlet-row + .pv-outlet-row {
+  margin-top: 8px;
+}
+.pv-icon-btn {
+  border: 0;
+  background: transparent;
+  color: var(--d-muted);
+  padding: 8px;
+  line-height: 1;
+}
+.pv-icon-btn:hover:not(:disabled) {
+  color: var(--d-red);
+}
+.pv-icon-btn:disabled {
+  opacity: 0.35;
+}
+button.pv-textlink {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin-top: 12px;
+}
+
+/* ---------------------------------------------------------------- password: show/hide + match */
+.pv-pass {
+  position: relative;
+}
+.pv-pass > input {
+  padding-right: 48px !important;
+}
+.pv-pass-toggle {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  width: 38px;
+  height: 38px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--d-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.pv-pass-toggle:hover,
+.pv-pass-toggle[aria-pressed="true"] {
+  color: var(--primary-color);
+}
+.pv-pass-toggle:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: -2px;
+}
+.d-input.is-valid,
+.form-control.is-valid {
+  border-color: var(--primary-color);
+  background-image: none;
+}
+.pv-match {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.pv-match.ok {
+  color: var(--primary-color);
+}
+.pv-match.bad {
+  color: var(--d-red);
+}
+
+/* ---------------------------------------------------------------- select-like button that opens a picker modal */
+.pv-select-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  padding-right: 38px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='%236B7C80' stroke-width='2' fill='none'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 14px center;
+}
+.pv-select-code {
+  font-weight: 700;
+  font-size: 13px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--d-soft);
+  color: var(--primary-color);
+}
+.pv-select-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------- picker modal */
+.pv-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  background: rgba(7, 21, 30, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  animation: pvFade 0.15s ease;
+}
+.pv-modal {
+  width: 100%;
+  max-width: 460px;
+  max-height: min(640px, calc(100vh - 32px));
+  background: #fff;
+  border-radius: 18px;
+  box-shadow: 0 30px 70px rgba(16, 60, 59, 0.2);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: pvRise 0.2s ease;
+}
+.pv-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18px 20px 12px;
+}
+.pv-modal-head h4 {
+  margin: 0;
+  font-size: 18px;
+  color: var(--d-text);
+}
+.pv-modal-close {
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--d-bg);
+  color: var(--d-text);
+}
+.pv-modal-search {
+  position: relative;
+  margin: 0 20px 12px;
+}
+.pv-modal-search i {
+  position: absolute;
+  left: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #9aa8ab;
+}
+.pv-modal-search input {
+  width: 100%;
+  border: 1px solid var(--d-line);
+  background: var(--d-bg);
+  border-radius: 10px;
+  padding: 11px 14px 11px 40px;
+  font-size: 15px;
+  color: var(--d-text);
+  outline: 0;
+}
+.pv-modal-search input:focus {
+  border-color: var(--primary-color);
+  background: #fff;
+}
+.pv-modal-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 10px 12px;
+  overflow-y: auto;
+  border-top: 1px solid var(--d-line);
+}
+.pv-modal-list button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border: 0;
+  background: transparent;
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-top: 2px;
+  text-align: left;
+  color: var(--d-text);
+  font-size: 15px;
+}
+.pv-modal-list button.active {
+  background: var(--d-bg);
+}
+.pv-modal-list button.selected {
+  background: var(--d-soft);
+  font-weight: 600;
+}
+.pv-modal-prefix {
+  flex: 0 0 34px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 3px 0;
+  border-radius: 6px;
+  background: var(--d-bg);
+  color: var(--d-muted);
+}
+.pv-modal-list button.selected .pv-modal-prefix {
+  background: #fff;
+  color: var(--primary-color);
+}
+.pv-modal-label {
+  flex: 1;
+  min-width: 0;
+}
+.pv-modal-meta {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--d-muted);
+}
+.pv-modal-tick {
+  color: var(--primary-color);
+}
+.pv-modal-none {
+  padding: 30px 12px;
+  text-align: center;
+  color: var(--d-muted);
+}
+@keyframes pvFade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes pvRise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+
+/* ---------------------------------------------------------------- field flash after "take me there" */
+.pv-flash {
+  animation: pvFlash 1.6s ease;
+  border-radius: 12px;
+}
+@keyframes pvFlash {
+  0%,
+  60% {
+    box-shadow: 0 0 0 4px rgba(214, 69, 69, 0.18);
+    background: rgba(214, 69, 69, 0.04);
+  }
+  100% {
+    box-shadow: 0 0 0 4px rgba(214, 69, 69, 0);
+    background: transparent;
+  }
+}
+
+/* ---------------------------------------------------------------- SweetAlert2 in PennyVault style */
+.swal2-container {
+  z-index: 2100 !important;
+}
+.pv-swal.swal2-popup {
+  border-radius: 20px;
+  padding: 28px 24px 24px;
+  font-family: var(--body-font);
+  width: min(480px, calc(100vw - 32px));
+}
+.pv-swal .pv-swal-title {
+  font-family: var(--heading-font);
+  color: var(--d-text);
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  padding: 4px 0 0;
+}
+.pv-swal .pv-swal-body {
+  color: var(--d-muted);
+  font-size: 15px;
+  margin: 8px 0 0;
+  padding: 0;
+}
+.pv-swal .swal2-icon {
+  margin: 4px auto 12px;
+  transform: scale(0.8);
+}
+.pv-swal-lead {
+  margin: 0 0 12px;
+  font-size: 14px;
+}
+.pv-swal-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  text-align: left;
+  max-height: 46vh;
+  overflow-y: auto;
+}
+.pv-swal-list li + li {
+  margin-top: 8px;
+}
+.pv-swal-list button {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  border: 1px solid var(--d-line);
+  background: #fff;
+  border-radius: 12px;
+  padding: 12px 14px;
+  text-align: left;
+  font-size: 14px;
+  color: var(--d-muted);
+  transition: border-color 0.15s, background 0.15s;
+}
+.pv-swal-list button:hover,
+.pv-swal-list button:focus-visible {
+  border-color: var(--d-red);
+  background: rgba(214, 69, 69, 0.04);
+  outline: 0;
+}
+.pv-swal-list button > i:first-child {
+  color: var(--d-red);
+  margin-top: 3px;
+}
+.pv-swal-list b {
+  display: block;
+  color: var(--d-text);
+  font-size: 14px;
+}
+.pv-swal-list span {
+  flex: 1;
+}
+.pv-swal-go {
+  color: var(--d-muted);
+  margin-top: 3px;
+}
+.pv-swal-actions {
+  gap: 10px;
+  margin-top: 20px;
+}
+.pv-swal-actions .btn-main {
+  min-width: 140px;
+}
+.pv-swal .pv-swal-close {
+  color: var(--d-muted);
+}
+.pv-swal .pv-swal-close:focus {
+  box-shadow: none;
+}
+
+/* ---------------------------------------------------------------- dashboard extras */
+.d-loading {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--d-bg);
+}
+.d-loading .pv-logo {
+  font-size: 26px;
+  color: var(--d-text);
+}
+.d-loading .d-empty-icon {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: var(--d-soft);
+  color: var(--primary-color);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 24px;
+}
+.d-nav-scrim {
+  display: none;
+}
+@media (max-width: 991px) {
+  body.nav-open .d-nav-scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 1025;
+    background: rgba(7, 21, 30, 0.4);
+  }
+}
+.d-nav a .d-count + .d-off,
+.d-nav a .d-off {
+  margin-left: auto;
+}
+.d-user {
+  cursor: pointer;
+}
+.pv-dash .dropdown-menu {
+  min-width: 240px;
+  border-radius: 12px;
+  padding: 6px;
+}
+.pv-dash .dropdown-item {
+  border-radius: 8px;
+  font-size: 14px;
+  padding: 8px 12px;
+}
+.d-outlets {
+  list-style: none;
+  margin: 0;
+  padding: 8px 22px 14px;
+}
+.d-outlets li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--d-line);
+}
+.d-outlets li:last-child {
+  border-bottom: 0;
+}
+.d-outlets .d-chip {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  border-radius: 10px;
+  background: var(--primary-color);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.d-outlets b {
+  display: block;
+  color: var(--d-text);
+  font-size: 14px;
+}
+.d-outlets span {
+  font-size: 13px;
+}
+.d-steps .d-btn {
+  flex: 0 0 auto;
+}
+.d-field .d-hint {
+  line-height: 1.5;
+}
+#onboarding_form.pv-checking {
+  visibility: hidden;
+}
+#onboarding_form.pv-ready {
+  animation: pvFade 0.2s ease;
+}
+
+/* coloring.css (public site) styles a template ".d-card i" with a gradient block. residem/app.html never
+   loads coloring.css, so undo it inside the dashboard, where .d-card is the dashboard card. */
+body.pv-dash .d-card i,
+body.pv-dash .d-card:hover i {
+  background: none;
+}
+/* pv-dashboard.css hides ".d-user span" on small screens to drop the name, which also hid the avatar */
+@media (max-width: 991px) {
+  .d-user .d-avatar {
+    display: inline-flex;
+  }
+}
+
+/* Tiles in a half-width column: one column per option, icon beside the label */
+.pv-choices.pv-choices-compact {
+  grid-template-columns: repeat(var(--n, 2), minmax(0, 1fr));
+}
+.pv-choices.pv-choices-compact button {
+  flex-direction: row;
+  justify-content: flex-start;
+  text-align: left;
+  gap: 10px;
+  padding: 12px 14px;
+  line-height: 1.3;
+  min-height: 52px;
+}
+.pv-choices.pv-choices-compact button i {
+  font-size: 17px;
+  flex: 0 0 auto;
+}
+
+/* ---- dashboard overview: fixed-height cards that scroll inside ---- */
+body.pv-dash .d-fixed, body.pv-dash .row > [class*=col] > .d-card.d-fixed:only-child { height: 440px; display: flex; flex-direction: column; overflow: hidden; }
+body.pv-dash .d-fixed > .d-card-head { flex: none; }
+body.pv-dash .d-fixed-top { flex: none; padding: 16px 22px 12px; }
+body.pv-dash .d-fixed-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 22px 16px; scrollbar-width: thin; scrollbar-color: rgba(0,0,0,.18) transparent; }
+body.pv-dash .d-fixed-scroll::-webkit-scrollbar { width: 6px; }
+body.pv-dash .d-fixed-scroll::-webkit-scrollbar-thumb { background: rgba(0,0,0,.18); border-radius: 6px; }
+body.pv-dash .d-fixed-center { display: flex; align-items: center; justify-content: center; }
+body.pv-dash .d-tabs button i { font-size: 13px; }
+body.pv-dash .d-link-btn { border: 0; background: none; padding: 0; cursor: pointer; }
+@media (max-width: 1199.98px) { body.pv-dash .d-fixed, body.pv-dash .row > [class*=col] > .d-card.d-fixed:only-child { height: 400px; } }
+
+/* ---- top bar: overview tabs + search icon (replaces the search box and the Sandbox/Live switch) ---- */
+body.pv-dash .d-top { gap: 12px; }
+body.pv-dash .d-top-tabs { display: flex; align-self: stretch; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+body.pv-dash .d-top-tabs::-webkit-scrollbar { display: none; }
+body.pv-dash .d-top-tabs button {
+  border: 0; background: none; display: inline-flex; align-items: center; gap: 8px; padding: 0 14px;
+  font-size: 14px; font-weight: 600; color: var(--d-muted); white-space: nowrap;
+  border-bottom: 2px solid transparent; margin-bottom: -1px; transition: color .15s, border-color .15s;
+}
+body.pv-dash .d-top-tabs button i { font-size: 14px; }
+body.pv-dash .d-top-tabs button:hover { color: var(--d-text); }
+body.pv-dash .d-top-tabs button.active { color: var(--primary-color); border-bottom-color: var(--primary-color); }
+body.pv-dash .d-search-wrap { position: relative; }
+body.pv-dash .d-icon-btn.active { border-color: var(--primary-color); color: var(--primary-color); }
+body.pv-dash .d-search-pop {
+  position: absolute; right: 0; top: calc(100% + 10px); width: 340px; background: #fff; border: 1px solid var(--d-line);
+  border-radius: 12px; box-shadow: 0 12px 32px rgba(16, 40, 34, .12); padding: 8px; z-index: 1030; animation: pvRise .16s ease-out;
+}
+body.pv-dash .d-search-pop i { position: absolute; left: 22px; top: 50%; transform: translateY(-50%); color: #9AA8AB; font-size: 14px; }
+body.pv-dash .d-search-pop input {
+  width: 100%; border: 1px solid var(--d-line); background: var(--d-bg); border-radius: 9px; padding: 10px 14px 10px 38px;
+  font-size: 14px; color: var(--d-text); outline: 0;
+}
+body.pv-dash .d-search-pop input:focus { border-color: var(--primary-color); background: #fff; }
+body.pv-dash .d-live-badge { flex: none; }
+
+/* tablet: burger + tabs share the bar; tabs show icons and short labels, scroll if they must */
+@media (max-width: 1199.98px) {
+  body.pv-dash .d-top-tabs button { padding: 0 10px; font-size: 13px; }
+}
+/* phone: tabs drop to their own full-width row under the bar */
+@media (max-width: 767.98px) {
+  body.pv-dash .d-top { flex-wrap: wrap; height: auto; min-height: 60px; padding: 10px 16px 0; row-gap: 0; }
+  body.pv-dash .d-top > .d-burger, body.pv-dash .d-top > .d-search-wrap, body.pv-dash .d-top > .d-icon-btn, body.pv-dash .d-top > .dropdown { margin-bottom: 10px; }
+  body.pv-dash .d-top-tabs { order: 10; flex: 0 0 calc(100% + 32px); margin: 0 -16px; padding: 0 8px; border-top: 1px solid var(--d-line); height: 46px; }
+  body.pv-dash .d-top-tabs button { flex: 1 0 auto; justify-content: center; padding: 0 12px; }
+  body.pv-dash .d-search-wrap { position: static; }
+  body.pv-dash .d-search-pop { left: 12px; right: 12px; top: calc(100% + 8px); width: auto; }
+}
+/* the off-canvas sidebar's shadow bled onto the page edge on tablet/phone; only cast it while the drawer is open */
+@media (max-width: 991.98px) { body.pv-dash:not(.nav-open) .d-side { box-shadow: none; } }
+body.pv-dash .d-fixed-scroll.d-fixed-pad { padding-top: 6px; }

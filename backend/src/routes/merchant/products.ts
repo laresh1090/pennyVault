@@ -1,0 +1,187 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import type { Merchant } from '@prisma/client';
+import { db } from '../../db';
+import { can, merchantCtx } from '../../middleware/auth';
+import { badRequest } from '../../lib/errors';
+import { audit } from '../../lib/audit';
+import { emailSchema, type ProductKey } from '../../lib/validate';
+import { publicMerchant } from '../../services/views';
+
+/**
+ * Per-product setup, used by the onboarding wizard (one step per product) and later by
+ * the dashboard settings pages. Saving a product's settings marks its setup as done.
+ *
+ *   GET / PUT  /v1/merchant/rules              Installments: plan lengths, markup, first payment, fees, release
+ *   GET / PUT  /v1/merchant/affiliates/program Affiliates: commission, approval, payouts
+ *   GET / PUT  /v1/merchant/harjota/setup      Harjota: outlets, cost categories, weekly report
+ *
+ * Every PUT answers { settings, merchant } so the client gets the new onboarding status too.
+ */
+export const merchantProductsRouter = Router();
+const r = merchantProductsRouter;
+
+function assertEnabled(merchant: Merchant, product: ProductKey) {
+  if (!merchant.enabledProducts.includes(product)) {
+    throw badRequest('product_not_enabled', `Turn on ${product} for your business first.`);
+  }
+}
+
+/** Record that a product's setup step is finished (no-op if it already was). */
+async function markSetupDone(merchant: Merchant, product: ProductKey): Promise<Merchant> {
+  if (merchant.setupDone.includes(product)) return db.merchant.findUniqueOrThrow({ where: { id: merchant.id } });
+  return db.merchant.update({ where: { id: merchant.id }, data: { setupDone: { push: product } } });
+}
+
+// ================================================================ TURN A PRODUCT ON
+
+/**
+ * Turn on another product from the dashboard. Its setup is then pending, so the client sends the
+ * merchant back into the onboarding wizard, which resumes at that product's step (and at the payout
+ * step first if the new product moves money and no bank is saved yet).
+ */
+r.post('/products/:key/enable', can('settings'), async (req, res) => {
+  const { merchant, user } = merchantCtx(req);
+  const key = z.enum(['installments', 'affiliates', 'harjota']).parse(req.params.key);
+  if (merchant.enabledProducts.includes(key)) {
+    res.json({ merchant: publicMerchant(merchant) });
+    return;
+  }
+  const updated = await db.merchant.update({ where: { id: merchant.id }, data: { enabledProducts: { push: key } } });
+  await audit({ actorType: 'MERCHANT_USER', actorId: user.id, merchantId: merchant.id, action: 'merchant.product.enable', after: { product: key }, ip: req.ip });
+  res.json({ merchant: publicMerchant(updated) });
+});
+
+// ================================================================ INSTALLMENTS: plan rules
+
+r.get('/rules', can('read'), async (req, res) => {
+  const { merchant } = merchantCtx(req);
+  res.json(await db.planRules.findUniqueOrThrow({ where: { merchantId: merchant.id } }));
+});
+
+r.put('/rules', can('settings'), async (req, res) => {
+  const { merchant, user } = merchantCtx(req);
+  assertEnabled(merchant, 'installments');
+  const body = z
+    .object({
+      allowedTenures: z.array(z.number().int().min(2).max(24)).min(1, 'Pick at least one plan length').max(12),
+      // {"3": 500, "6": 1000} = 5% added for 3-month plans, 10% for 6-month plans
+      markupBpsByTenure: z.record(z.string().regex(/^\d+$/), z.number().int().min(0).max(5_000)),
+      minFirstPaymentBps: z.number().int().min(0).max(9_000),
+      feePaidBy: z.enum(['MERCHANT', 'CUSTOMER']),
+      releasePolicy: z.enum(['ON_FIRST_PAYMENT', 'ON_FULL_PAYMENT', 'MERCHANT_DECIDES']),
+      graceDays: z.number().int().min(0).max(90),
+    })
+    .partial()
+    .parse(req.body);
+
+  if (body.allowedTenures) body.allowedTenures = [...new Set(body.allowedTenures)].sort((a, b) => a - b);
+  if (body.markupBpsByTenure && body.allowedTenures) {
+    // Only keep markups for plan lengths that are actually offered
+    const allowed = new Set(body.allowedTenures.map(String));
+    body.markupBpsByTenure = Object.fromEntries(Object.entries(body.markupBpsByTenure).filter(([k]) => allowed.has(k)));
+  }
+
+  const before = await db.planRules.findUniqueOrThrow({ where: { merchantId: merchant.id } });
+  const settings = await db.planRules.update({ where: { merchantId: merchant.id }, data: body });
+  const updated = await markSetupDone(merchant, 'installments');
+  await audit({ actorType: 'MERCHANT_USER', actorId: user.id, merchantId: merchant.id, action: 'merchant.rules.update', before, after: settings, ip: req.ip });
+  res.json({ settings, merchant: publicMerchant(updated) });
+});
+
+// ================================================================ AFFILIATES: program
+
+r.get('/affiliates/program', can('read'), async (req, res) => {
+  const { merchant } = merchantCtx(req);
+  res.json(await db.affiliateProgram.findUnique({ where: { merchantId: merchant.id } }));
+});
+
+r.put('/affiliates/program', can('settings'), async (req, res) => {
+  const { merchant, user } = merchantCtx(req);
+  assertEnabled(merchant, 'affiliates');
+  const body = z
+    .object({
+      programName: z.string().trim().min(2, 'Give your program a name').max(80),
+      commissionType: z.enum(['PERCENT', 'FIXED', 'PER_INSTALLMENT']),
+      commissionBps: z.number().int().min(0).max(5_000).default(0), // up to 50%
+      commissionKobo: z.number().int().min(0).max(1_000_000_000).default(0), // up to ₦10m per sale
+      approval: z.enum(['MANUAL', 'AUTO']),
+      payoutSchedule: z.enum(['WEEKLY', 'MONTHLY']),
+      holdDays: z.number().int().min(0).max(90),
+      cookieDays: z.number().int().min(1).max(365),
+    })
+    .superRefine((b, ctx) => {
+      if (b.commissionType === 'FIXED' && b.commissionKobo <= 0) {
+        ctx.addIssue({ code: 'custom', path: ['commissionKobo'], message: 'Enter the amount paid per sale' });
+      }
+      if (b.commissionType !== 'FIXED' && b.commissionBps <= 0) {
+        ctx.addIssue({ code: 'custom', path: ['commissionBps'], message: 'Enter a commission percentage' });
+      }
+    })
+    .parse(req.body);
+
+  const data = {
+    ...body,
+    // keep only the field that applies to the chosen type
+    commissionBps: body.commissionType === 'FIXED' ? 0 : body.commissionBps,
+    commissionKobo: BigInt(body.commissionType === 'FIXED' ? body.commissionKobo : 0),
+  };
+  const settings = await db.affiliateProgram.upsert({
+    where: { merchantId: merchant.id },
+    create: { merchantId: merchant.id, ...data },
+    update: data,
+  });
+  const updated = await markSetupDone(merchant, 'affiliates');
+  await audit({ actorType: 'MERCHANT_USER', actorId: user.id, merchantId: merchant.id, action: 'merchant.affiliates.program.update', after: settings, ip: req.ip });
+  res.json({ settings, merchant: publicMerchant(updated) });
+});
+
+// ================================================================ HARJOTA: workspace + outlets
+
+r.get('/harjota/setup', can('read'), async (req, res) => {
+  const { merchant } = merchantCtx(req);
+  const [workspace, outlets] = await Promise.all([
+    db.harjotaWorkspace.findUnique({ where: { merchantId: merchant.id } }),
+    db.harjotaOutlet.findMany({ where: { merchantId: merchant.id, active: true }, orderBy: { createdAt: 'asc' } }),
+  ]);
+  res.json({ workspace, outlets });
+});
+
+r.put('/harjota/setup', can('settings'), async (req, res) => {
+  const { merchant, user } = merchantCtx(req);
+  assertEnabled(merchant, 'harjota');
+  const body = z
+    .object({
+      outlets: z
+        .array(
+          z.object({
+            name: z.string().trim().min(1, 'Name each outlet').max(80),
+            kind: z.enum(['SHOP', 'WEBSITE', 'SOCIAL', 'MARKETPLACE', 'PENNYVAULT', 'OTHER']),
+          }),
+        )
+        .min(1, 'Add at least one place you sell')
+        .max(30),
+      costCategories: z.array(z.string().trim().min(1).max(40)).max(30),
+      weekStartsOn: z.number().int().min(0).max(6),
+      reportEmail: emailSchema,
+    })
+    .parse(req.body);
+
+  const costCategories = [...new Set(body.costCategories)];
+  const settings = await db.$transaction(async (tx) => {
+    const workspace = await tx.harjotaWorkspace.upsert({
+      where: { merchantId: merchant.id },
+      create: { merchantId: merchant.id, weekStartsOn: body.weekStartsOn, reportEmail: body.reportEmail, costCategories },
+      update: { weekStartsOn: body.weekStartsOn, reportEmail: body.reportEmail, costCategories },
+    });
+    // The outlet list is replaced as a whole. Old outlets are switched off, not deleted,
+    // so past reports that mention them still make sense.
+    await tx.harjotaOutlet.updateMany({ where: { merchantId: merchant.id, active: true }, data: { active: false } });
+    await tx.harjotaOutlet.createMany({ data: body.outlets.map((o) => ({ ...o, merchantId: merchant.id })) });
+    const outlets = await tx.harjotaOutlet.findMany({ where: { merchantId: merchant.id, active: true }, orderBy: { createdAt: 'asc' } });
+    return { workspace, outlets };
+  });
+  const updated = await markSetupDone(merchant, 'harjota');
+  await audit({ actorType: 'MERCHANT_USER', actorId: user.id, merchantId: merchant.id, action: 'merchant.harjota.setup.update', after: body, ip: req.ip });
+  res.json({ settings, merchant: publicMerchant(updated) });
+});

@@ -2,6 +2,7 @@ import type { Channel, Mode } from '@prisma/client';
 import { db, isUniqueError } from '../db';
 import { sendEmail } from '../lib/email';
 import { logger } from '../logger';
+import { enqueue } from '../jobs/queue';
 import { render, type Template, type TemplateData } from './templates';
 
 export interface NotifyInput {
@@ -11,36 +12,41 @@ export interface NotifyInput {
   template: Template;
   data: TemplateData;
   dedupeKey: string; // the same key is never sent twice
+  planId?: string | null;
 }
 
 /**
- * Record and send a message. Safe to call many times with the same dedupeKey.
- *
- * For now this sends straight away. When the job queue arrives,
- * replace the send below with `queues.notify.add(...)` so a slow email provider never
- * slows down a request, and failed sends are retried by the worker.
+ * Record a message and queue it for sending. Safe to call many times with the same dedupeKey:
+ * only the first call does anything. The request never waits on the email provider; the
+ * `notify.send` job sends it and retries if the provider is down.
  */
 export async function notify(n: NotifyInput): Promise<void> {
   let id: string;
   try {
     const row = await db.notification.create({
-      data: { mode: n.mode, channel: n.channel, to: n.to, template: n.template, data: n.data, dedupeKey: n.dedupeKey },
+      data: { mode: n.mode, channel: n.channel, to: n.to, template: n.template, data: n.data, dedupeKey: n.dedupeKey, planId: n.planId ?? null },
     });
     id = row.id;
   } catch (e) {
-    if (isUniqueError(e)) return; // already sent before
+    if (isUniqueError(e)) return; // already queued or sent before
     throw e;
   }
+  await enqueue('notify.send', { notificationId: id }, `notify-${id}`);
+}
 
-  const message = render(n.template, n.data);
+/** The `notify.send` job. Throws on failure so the queue retries; a sent message is never sent again. */
+export async function sendNotification(notificationId: string): Promise<void> {
+  const n = await db.notification.findUnique({ where: { id: notificationId } });
+  if (!n || n.status === 'sent') return;
+  const message = render(n.template as Template, n.data as TemplateData);
   try {
     if (n.channel !== 'EMAIL') throw new Error('Only email is wired up so far');
     const providerId = await sendEmail(n.to, message.subject, message.html, message.text);
-    await db.notification.update({ where: { id }, data: { status: 'sent', providerId, sentAt: new Date() } });
+    await db.notification.update({ where: { id: n.id }, data: { status: 'sent', providerId, sentAt: new Date(), error: null } });
   } catch (err) {
-    // A failed email must not fail the signup/reset request itself.
     const error = err instanceof Error ? err.message : String(err);
-    await db.notification.update({ where: { id }, data: { status: 'failed', error } });
-    logger.warn({ notificationId: id, error }, 'Notification failed');
+    await db.notification.update({ where: { id: n.id }, data: { status: 'failed', error } });
+    logger.warn({ notificationId: n.id, error }, 'Notification failed');
+    throw err;
   }
 }

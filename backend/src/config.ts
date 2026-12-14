@@ -21,6 +21,9 @@ const schema = z
     DATABASE_URL: z.string().min(1),
     // Empty = in-memory store (development/test only). See src/redis.ts.
     REDIS_URL: optional,
+    // Development convenience: the API process also runs the background job worker, so you don't
+    // need a second terminal for `npm run worker`. Keep false in production (run the worker on its own).
+    WORKER_IN_API: bool,
 
     PAYSTACK_MOCK: bool,
     PAYSTACK_SECRET_KEY_TEST: optional,
@@ -55,6 +58,7 @@ const schema = z
       if (c.PAYSTACK_MOCK) ctx.addIssue({ code: 'custom', path: ['PAYSTACK_MOCK'], message: 'Not allowed in production' });
       if (c.DISCOVERY_ALLOW_PRIVATE) ctx.addIssue({ code: 'custom', path: ['DISCOVERY_ALLOW_PRIVATE'], message: 'Not allowed in production' });
       if (!c.REDIS_URL) ctx.addIssue({ code: 'custom', path: ['REDIS_URL'], message: 'Required in production' });
+      if (c.WORKER_IN_API) ctx.addIssue({ code: 'custom', path: ['WORKER_IN_API'], message: 'Run the worker as its own process in production' });
     }
   });
 

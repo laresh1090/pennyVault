@@ -182,7 +182,7 @@ describe('checkout: paying', () => {
     const retry = await post(`/v1/checkout/sessions/${s.id}/pay`, { agreementHash: s.agreementHash, autopay: true }, s.token);
     expect(retry.status).toBe(200);
     expect(retry.body.reference).not.toBe(res.body.reference);
-    expect((await request(app).get(`/v1/checkout/sessions/${s.id}/status`)).body).toEqual({ status: 'PAYMENT_PENDING', planId: null });
+    expect((await request(app).get(`/v1/checkout/sessions/${s.id}/status`)).body).toEqual({ status: 'PAYMENT_PENDING', planId: null, payment: null });
   });
 
   it("won't take payment for a store without payouts set up", async () => {

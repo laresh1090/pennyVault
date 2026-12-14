@@ -3,17 +3,21 @@
 import { useEffect, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { moneyExact } from "@/lib/money";
+import { api, ApiError } from "@/lib/api";
 
 /*
  * A pretend Paystack page for development (the API only links here when PAYSTACK_MOCK=true).
- * "Pay" returns to the checkout the way Paystack does, with ?reference=...;
- * "Cancel" goes to the cancel address. Both must be on this site, so it can't be used to
+ * "Pay" and "Decline card" first tell the API, which records the result the way Paystack would
+ * and (for a payment) sends itself a signed charge.success webhook. Then, like Paystack, we go
+ * back to the checkout with ?reference=...; "Cancel" goes to the cancel address. Both must be on this site, so it can't be used to
  * send anyone elsewhere.
  */
 export default function MockPay() {
   const { ref } = useParams<{ ref: string }>();
   const q = useSearchParams();
   const [framed, setFramed] = useState(false);
+  const [busy, setBusy] = useState<"success" | "failed" | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     const inFrame = window.self !== window.top;
@@ -32,10 +36,19 @@ export default function MockPay() {
     }
   };
 
-  const go = (outcome: "paid" | "cancelled") => {
-    if (outcome === "paid") {
+  const go = async (outcome: "success" | "failed" | "cancelled") => {
+    if (outcome !== "cancelled") {
       const back = sameSite(q.get("back"));
       if (!back) return;
+      setBusy(outcome);
+      setError(null);
+      try {
+        await api(`/v1/sandbox/mock-pay/${encodeURIComponent(ref)}`, { body: { outcome } });
+      } catch (e) {
+        setBusy(null);
+        setError((e as ApiError).message);
+        return;
+      }
       back.searchParams.set("trxref", ref);
       back.searchParams.set("reference", ref);
       window.location.href = back.toString();
@@ -71,14 +84,18 @@ export default function MockPay() {
             <b>4084 0840 8408 4081</b>
             <small>Paystack&apos;s test card. In real mode this page is Paystack&apos;s own.</small>
           </div>
+          {error && <p className="pv-co-notice">{error}</p>}
         </div>
         <div className="pv-co-foot">
           <div className="pv-co-actions">
-            <button type="button" className="pv-co-back pv-mockpay-cancel" onClick={() => go("cancelled")}>
+            <button type="button" className="pv-co-back pv-mockpay-cancel" onClick={() => void go("cancelled")} disabled={busy !== null}>
               Cancel
             </button>
-            <button type="button" className="btn-main pv-co-next-btn" onClick={() => go("paid")}>
-              Pay {moneyExact(amount, currency)}
+            <button type="button" className="pv-co-back pv-mockpay-decline" onClick={() => void go("failed")} disabled={busy !== null} title="Pretend the bank declined the card">
+              {busy === "failed" ? <i className="fa-regular fa-spinner fa-spin"></i> : "Decline card"}
+            </button>
+            <button type="button" className="btn-main pv-co-next-btn" onClick={() => void go("success")} disabled={busy !== null}>
+              {busy === "success" ? <i className="fa-regular fa-spinner fa-spin"></i> : `Pay ${moneyExact(amount, currency)}`}
             </button>
           </div>
         </div>

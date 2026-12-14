@@ -13,6 +13,8 @@ import { rulesForItem } from '../../services/plan-options';
 import { buildAgreement, type Agreement } from '../../services/agreement';
 import { notify } from '../../services/notifications';
 import { checkOtp, issueOtp, maskEmail, OTP_RESEND_SECONDS } from '../../services/otp';
+import { confirmPayment } from '../../services/payments';
+import { redis } from '../../redis';
 
 /**
  * The buyer's side of a checkout, after the page has loaded (GET /sessions/:id in widget.ts):
@@ -21,7 +23,7 @@ import { checkOtp, issueOtp, maskEmail, OTP_RESEND_SECONDS } from '../../service
  *   POST /v1/checkout/sessions/:id/resend   another code
  *   POST /v1/checkout/sessions/:id/verify   { code } → checkout token (proves who is paying)
  *   POST /v1/checkout/sessions/:id/pay      X-Checkout-Token + consent → Paystack payment page
- *   GET  /v1/checkout/sessions/:id/status   where the checkout is (polled after paying)
+ *   GET  /v1/checkout/sessions/:id/status   where the checkout is (polled after paying; ?reference= confirms)
  *
  * The session id comes from the store's page; the token is what lets someone pay, and it is
  * only handed out after the emailed code is entered.
@@ -237,6 +239,8 @@ checkoutFlowRouter.post('/sessions/:id/pay', async (req, res) => {
         kind: 'FIRST_INSTALLMENT',
         paystackRef: reference,
         amountKobo: first.chargeKobo,
+        // what we ask Paystack to give PennyVault; the real split comes back when it's paid
+        pvFeeKobo: first.pvFeeKobo,
         meta: toJson({ tenure: q.tenure, sequence: 1 }),
       },
     }),
@@ -261,9 +265,40 @@ checkoutFlowRouter.post('/sessions/:id/pay', async (req, res) => {
   res.json({ reference, authorizationUrl: started.authorization_url, accessCode: started.access_code, mock: config.PAYSTACK_MOCK });
 });
 
+const statusQuery = z.object({ reference: z.string().regex(/^pv_[a-z]{2}_[A-Za-z0-9]{6,40}$/).optional() });
+
+/**
+ * Where the checkout is. With ?reference= (the buyer just came back from paying), we also ask
+ * Paystack ourselves, at most every 5 seconds: the webhook may be slow, or can't reach a
+ * development machine at all. Confirming is safe to repeat, so racing the webhook is fine.
+ */
 checkoutFlowRouter.get('/sessions/:id/status', async (req, res) => {
   await rateLimit(`checkout-status:${req.ip}`, 120, 60);
-  const s = await db.checkoutSession.findUnique({ where: { id: req.params.id }, select: { status: true, expiresAt: true, plan: { select: { id: true } } } });
+  const { reference } = statusQuery.parse(req.query);
+  const find = () =>
+    db.checkoutSession.findUnique({ where: { id: req.params.id }, select: { id: true, mode: true, status: true, expiresAt: true, plan: { select: { id: true } } } });
+  let s = await find();
   if (!s) throw notFound('Checkout');
-  res.json({ status: isExpired(s) ? 'EXPIRED' : s.status, planId: s.plan?.id ?? null });
+
+  let payment: { reference: string; status: string; message: string | null } | null = null;
+  if (reference) {
+    const txn = await db.transaction.findUnique({ where: { paystackRef: reference }, select: { checkoutId: true, status: true } });
+    if (txn && txn.checkoutId === s.id) {
+      if (txn.status === 'PENDING' && s.status === 'PAYMENT_PENDING' && (await redis.set(`confirm:${reference}`, '1', 'EX', 5, 'NX')) === 'OK') {
+        try {
+          await confirmPayment(s.mode, reference);
+        } catch (err) {
+          req.log.warn({ err, reference }, 'checkout status: confirming the payment failed, will try again');
+        }
+        s = (await find())!;
+      }
+      const t = await db.transaction.findUniqueOrThrow({ where: { paystackRef: reference }, select: { status: true, failureReason: true, needsReview: true } });
+      payment = {
+        reference,
+        status: t.needsReview ? 'REVIEW' : t.status,
+        message: t.status === 'FAILED' ? `Your payment didn't go through (${t.failureReason ?? 'declined'}). No money was taken. You can try again.` : null,
+      };
+    }
+  }
+  res.json({ status: isExpired(s) ? 'EXPIRED' : s.status, planId: s.plan?.id ?? null, payment });
 });

@@ -1,8 +1,11 @@
+import crypto from 'node:crypto';
 import type { Mode } from '@prisma/client';
 import { config } from '../config';
 import { logger } from '../logger';
+import { redis } from '../redis';
 import { AppError, badRequest } from './errors';
 import { randomString } from './crypto';
+import { estimatePaystackFee } from './money';
 
 const BASE_URL = 'https://api.paystack.co';
 
@@ -83,6 +86,40 @@ export interface Initialized {
   reference: string;
 }
 
+/** The saved card Paystack gives back after a card payment. authorization_code is a SECRET. */
+export interface PaystackAuthorization {
+  authorization_code: string;
+  bin?: string | null;
+  last4: string;
+  exp_month: string;
+  exp_year: string;
+  channel: string;
+  card_type?: string | null;
+  bank?: string | null;
+  reusable: boolean;
+  signature: string;
+}
+
+/** GET /transaction/verify/:reference (only the fields we use). Amounts are minor units. */
+export interface Verified {
+  id: number;
+  /** success | failed | abandoned | ongoing | pending | reversed ... */
+  status: string;
+  reference: string;
+  amount: number;
+  currency: string;
+  channel: string | null;
+  /** Paystack's fee for this payment */
+  fees: number | null;
+  /** how a split payment was shared: paystack fee, our cut (integration), the store (subaccount) */
+  fees_split?: { paystack?: number; integration?: number; subaccount?: number } | null;
+  paid_at: string | null;
+  gateway_response: string | null;
+  authorization?: PaystackAuthorization | null;
+  customer?: { email?: string } | null;
+  subaccount?: { subaccount_code?: string } | null;
+}
+
 // ---------------------------------------------------------------- real calls
 
 const real = {
@@ -123,7 +160,40 @@ const real = {
         metadata: { ...input.metadata, cancel_action: input.cancel_url },
       })
     ).data,
+
+  /** Ask Paystack what really happened to a payment. Never trust a webhook body on its own. */
+  verify: async (mode: Mode, reference: string) =>
+    (await request<Verified>(mode, 'GET', `/transaction/verify/${encodeURIComponent(reference)}`)).data,
 };
+
+// ---------------------------------------------------------------- webhook signatures
+
+/**
+ * Paystack signs each webhook with HMAC-SHA512 of the raw body, keyed with the secret key of
+ * that mode. In mock mode there may be no key, so a fixed local secret signs the fake events.
+ */
+export function webhookSecret(mode: Mode): string {
+  const key = mode === 'LIVE' ? config.PAYSTACK_SECRET_KEY_LIVE : config.PAYSTACK_SECRET_KEY_TEST;
+  if (config.PAYSTACK_MOCK) return key || `pv_mock_webhook_${mode.toLowerCase()}`;
+  return paystackSecret(mode);
+}
+
+export function signWebhook(mode: Mode, rawBody: Buffer | string): string {
+  return crypto.createHmac('sha512', webhookSecret(mode)).update(rawBody).digest('hex');
+}
+
+/** Is this the signature Paystack would send for this exact body? */
+export function validWebhookSignature(mode: Mode, rawBody: Buffer, signature: string): boolean {
+  let expected: string;
+  try {
+    expected = signWebhook(mode, rawBody);
+  } catch {
+    return false; // no key for this mode: nothing can be valid
+  }
+  const a = Buffer.from(expected);
+  const b = Buffer.from(signature);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 
 // ---------------------------------------------------------------- mock (PAYSTACK_MOCK=true, development only)
 // Lets the whole onboarding flow run before you have a Paystack key.
@@ -171,6 +241,68 @@ const mock: typeof real = {
     logger.info({ reference: input.reference, amount: input.amount.toString() }, '💳 [MOCK] Paystack payment started');
     return { authorization_url: page.toString(), access_code: `mock_${input.reference}`, reference: input.reference };
   },
+  // What the mock pay page recorded (mockPayment below); not paid yet = "abandoned", like Paystack.
+  verify: async (_mode, reference) => {
+    const raw = await redis.get(mockKey(reference));
+    if (!raw) {
+      return { id: 0, status: 'abandoned', reference, amount: 0, currency: 'NGN', channel: null, fees: null, paid_at: null, gateway_response: 'The transaction was not completed' };
+    }
+    return JSON.parse(raw) as Verified;
+  },
 };
+
+// ---------------------------------------------------------------- mock payments
+
+const mockKey = (reference: string) => `mockpay:${reference}`;
+
+export interface MockPaymentInput {
+  reference: string;
+  outcome: 'success' | 'failed';
+  /** minor units */
+  amount: bigint;
+  currency: string;
+  email: string;
+  /** PennyVault's cut that /pay asked for */
+  pvFee: bigint;
+  subaccount: string | null;
+}
+
+/**
+ * Record a payment on the mock "Paystack" (the dev pay page, and tests), and return the
+ * verify answer it will give from now on. Fees use the published Paystack pricing estimate.
+ */
+export async function mockPayment(input: MockPaymentInput): Promise<Verified> {
+  const fee = estimatePaystackFee(input.amount, input.currency);
+  const ok = input.outcome === 'success';
+  const v: Verified = {
+    id: Math.floor(Math.random() * 1e9),
+    status: ok ? 'success' : 'failed',
+    reference: input.reference,
+    amount: Number(input.amount),
+    currency: input.currency,
+    channel: 'card',
+    fees: ok ? Number(fee) : null,
+    fees_split: ok ? { paystack: Number(fee), integration: Number(input.pvFee), subaccount: Number(input.amount - fee - input.pvFee) } : null,
+    paid_at: ok ? new Date().toISOString() : null,
+    gateway_response: ok ? 'Approved' : 'Declined',
+    customer: { email: input.email },
+    subaccount: input.subaccount ? { subaccount_code: input.subaccount } : null,
+    authorization: {
+      authorization_code: `AUTH_mock${randomString(12).toLowerCase()}`,
+      bin: '408408',
+      last4: '4081',
+      exp_month: '12',
+      exp_year: '2030',
+      channel: 'card',
+      card_type: 'visa',
+      bank: 'TEST BANK',
+      reusable: ok,
+      // same email = same pretend card, like Paystack's fingerprint for the same card
+      signature: `SIG_mock${crypto.createHash('sha256').update(input.email).digest('hex').slice(0, 16)}`,
+    },
+  };
+  await redis.set(mockKey(input.reference), JSON.stringify(v), 'EX', 24 * 3600);
+  return v;
+}
 
 export const paystack = config.PAYSTACK_MOCK ? mock : real;

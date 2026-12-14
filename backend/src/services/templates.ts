@@ -1,5 +1,5 @@
-// Merchant-account emails. Customer templates (OTP, receipts, reminders...) are added
-// with checkout and collections.
+// Every email PennyVault sends. Values are always HTML-escaped. Missing optional lines
+// (undefined) are left out. Reminders and failed-payment emails are added with collections (M7).
 
 export type TemplateData = Record<string, string>;
 export interface Rendered {
@@ -70,6 +70,49 @@ export const templates = {
       ],
       undefined,
       BUYER_FOOTER,
+    ),
+
+  // data.schedule: one payment per line, "13 January 2027: ₦143,000"
+  customer_plan_created: (d: TemplateData) =>
+    email(
+      `Your ${d.tenure}-month plan for ${d.item} is set up`,
+      [
+        `Hi ${d.name},`,
+        `Your installment plan with ${d.store} for ${d.item} is active. You will pay ${d.total} in ${d.tenure} payments.`,
+        'Your payment dates:',
+        ...d.schedule.split('\n'),
+        d.card ? `We will charge your ${d.card} automatically on each date, and email you before each payment.` : undefined,
+        d.release,
+        `Questions about the item or a refund? Contact ${d.store} at ${d.contact}.`,
+      ],
+      undefined,
+      BUYER_FOOTER,
+    ),
+
+  customer_payment_receipt: (d: TemplateData) =>
+    email(
+      `Receipt: ${d.amount} paid to ${d.store}`,
+      [
+        `Hi ${d.name},`,
+        `We received your payment of ${d.amount} for ${d.item} (payment ${d.sequence} of ${d.tenure}).`,
+        `Paid on ${d.date}${d.card ? ` with your ${d.card}` : ''}. Reference: ${d.reference}.`,
+        d.last === 'yes' ? 'That was your last payment. Thank you!' : `Left to pay: ${d.remaining}. Next payment: ${d.next}.`,
+      ],
+      undefined,
+      BUYER_FOOTER,
+    ),
+
+  merchant_new_plan: (d: TemplateData) =>
+    email(
+      `${d.test ? '[TEST] ' : ''}New installment plan: ${d.item}`,
+      [
+        `Hi ${d.store},`,
+        `${d.customer} (${d.customerEmail}) started a ${d.tenure}-month plan for ${d.item}. Plan total: ${d.total}.`,
+        `The first payment of ${d.first} is paid and goes to your bank account through Paystack.`,
+        d.release,
+        d.test ? 'This is a test-mode plan: no real money moved.' : undefined,
+      ],
+      { label: 'View plans', url: d.link },
     ),
 };
 

@@ -103,6 +103,14 @@ interface Saved {
   details?: Details;
   token?: string;
   tokenEmail?: string;
+  /** the payment we're waiting for (Paystack's pop-up doesn't put it in the address) */
+  reference?: string;
+}
+
+interface StatusAnswer {
+  status: Status;
+  planId: string | null;
+  payment: { reference: string; status: "PENDING" | "SUCCESS" | "FAILED" | "REVIEW" | string; message: string | null } | null;
 }
 const storeKey = (id: string) => `pv:checkout:${id}`;
 function readSaved(id: string): Saved {
@@ -162,6 +170,8 @@ export default function CheckoutView() {
   const [notice, setNotice] = useState<string | null>(null);
   const [codeSent, setCodeSent] = useState<CodeSent | null>(null);
   const [phase, setPhase] = useState<"checkout" | "confirming" | "done">("checkout");
+  // shown while confirming: payment flagged for a check, or taking longer than usual
+  const [confirmNote, setConfirmNote] = useState<string | null>(null);
   const [framed, setFramed] = useState(false);
   const headingRef = useRef<HTMLDivElement>(null);
 
@@ -214,36 +224,61 @@ export default function CheckoutView() {
       const res = await load();
       if (!res) return;
       if (res.session.status === "COMPLETED") setPhase("done");
-      else if (search.get("reference") || search.get("trxref")) setPhase("confirming");
+      else if (search.get("reference") || search.get("trxref")) {
+        writeSaved(id, { reference: search.get("reference") ?? search.get("trxref") ?? undefined });
+        setPhase("confirming");
+      }
       else if (res.session.status === "PAYMENT_PENDING" || res.session.status === "VERIFIED") {
         setStep(1);
         if (search.get("payment") === "cancelled") setNotice("Payment was cancelled. You can try again.");
       }
     })();
-  }, [load, search]);
+  }, [load, search, id]);
 
   // After paying: wait for the plan to be set up.
   useEffect(() => {
     if (phase !== "confirming") return;
     let stop = false;
+    let tries = 0;
+    const reference = readSaved(id).reference;
     const tick = async () => {
+      tries += 1;
       try {
-        const st = await api<{ status: Status }>(`/v1/checkout/sessions/${encodeURIComponent(id)}/status`);
+        // With the reference, the API also asks Paystack itself (the webhook may be slow).
+        const q = reference ? `?reference=${encodeURIComponent(reference)}` : "";
+        const st = await api<StatusAnswer>(`/v1/checkout/sessions/${encodeURIComponent(id)}/status${q}`);
         if (st.status === "COMPLETED") {
           setPhase("done");
+          return;
+        }
+        if (st.payment?.status === "FAILED") {
+          setPhase("checkout");
+          setStep(1);
+          setBusy(false);
+          setNotice(st.payment.message ?? "Your payment didn't go through. You can try again.");
+          return;
+        }
+        if (st.payment?.status === "REVIEW") {
+          setConfirmNote("We received your payment and are double-checking it. We'll email you as soon as your plan is ready. No need to pay again.");
+          return;
+        }
+        if (st.status === "EXPIRED") {
+          await load();
+          setPhase("checkout");
           return;
         }
       } catch {
         /* keep waiting */
       }
-      if (!stop) timer = window.setTimeout(tick, 3000);
+      if (tries === 20) setConfirmNote("This is taking longer than usual. You'll get an email as soon as your plan is ready, so it's safe to close this page.");
+      if (!stop) timer = window.setTimeout(tick, tries < 10 ? 2000 : 5000);
     };
     let timer = window.setTimeout(tick, 1500);
     return () => {
       stop = true;
       window.clearTimeout(timer);
     };
-  }, [phase, id]);
+  }, [phase, id, load]);
 
   useEffect(() => {
     if (phase === "done") tell("pv:success");
@@ -308,6 +343,8 @@ export default function CheckoutView() {
       body: { agreementHash: data.agreement.hash, autopay: true },
       headers: { "X-Checkout-Token": token },
     });
+    writeSaved(id, { reference: started.reference });
+    setConfirmNote(null);
     if (started.mock || !started.accessCode) {
       window.location.href = started.authorizationUrl;
       return;
@@ -423,7 +460,7 @@ export default function CheckoutView() {
         <div className="pv-co-state">
           <i className="fa-regular fa-spinner fa-spin"></i>
           <h3>Confirming your payment</h3>
-          <p>This usually takes a few seconds. You&apos;ll also get an email once your plan is set up, so it&apos;s safe to close this page.</p>
+          <p>{confirmNote ?? "This usually takes a few seconds. You'll also get an email once your plan is set up."}</p>
         </div>
       </Shell>
     );

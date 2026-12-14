@@ -16,6 +16,9 @@ import { merchantProductsRouter } from './routes/merchant/products';
 import { merchantCatalogRouter } from './routes/merchant/catalog';
 import { checkoutRouter, widgetRouter } from './routes/public/widget';
 import { checkoutFlowRouter } from './routes/public/checkout-flow';
+import { sandboxRouter } from './routes/public/sandbox';
+import { paystackWebhookRouter } from './routes/webhooks/paystack';
+import './jobs/handlers'; // so queued jobs can also run inline (no Redis)
 
 export function buildApp() {
   const app = express();
@@ -34,8 +37,9 @@ export function buildApp() {
     }),
   );
 
-  // ⚠️ The Paystack webhook route MUST be added HERE, before express.json(),
-  // because it needs the raw, unparsed body to check the signature.
+  // ⚠️ The Paystack webhook MUST stay HERE, before express.json(): its signature is checked
+  // against the raw, unparsed body.
+  app.use('/webhooks/paystack', paystackWebhookRouter);
 
   app.use(express.json({ limit: '100kb' }));
   app.use(cookieParser());
@@ -52,6 +56,8 @@ export function buildApp() {
   app.use('/v1/widget', widgetRouter);
   app.use('/v1/checkout', checkoutRouter);
   app.use('/v1/checkout', checkoutFlowRouter);
+  // Development only: the mock pay page (answers 404 unless PAYSTACK_MOCK=true).
+  app.use('/v1/sandbox', sandboxRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

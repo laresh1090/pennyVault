@@ -28,7 +28,7 @@ desktop.ini
 .idea/
 
 # ---- internal planning notes (kept local)
-plans/
+/plans/
 *PLAN*.md
 *.plan.md
 notes/

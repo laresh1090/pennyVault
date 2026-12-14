@@ -102,7 +102,7 @@ widgetRouter.get('/config', (_req, res) => {
   const w = widget(res);
   const blocked = storeUnavailable(w);
   res.json({
-    store: { name: w.merchant.businessName, logoUrl: w.merchant.logoUrl },
+    store: { name: w.merchant.businessName, slug: w.merchant.slug, logoUrl: w.merchant.logoUrl },
     mode: w.mode.toLowerCase(),
     currency: w.merchant.currency,
     available: !blocked,

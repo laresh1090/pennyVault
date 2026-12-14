@@ -31,9 +31,10 @@ sandboxRouter.post('/mock-pay/:reference', async (req, res) => {
   });
   if (!txn) throw notFound('Payment');
   if (txn.status !== 'PENDING') throw conflict('not_pending', 'This payment is already finished.');
-  // a first payment belongs to a checkout; a monthly one (pay link) to a plan
+  // a first payment belongs to a checkout; a monthly one, a payoff or a card check to a plan
   const session = txn.checkoutId ? await db.checkoutSession.findUnique({ where: { id: txn.checkoutId } }) : null;
-  const currency = session?.currency ?? (txn.plan ? termsOf(txn.plan.terms).currency : null);
+  const metaCurrency = (txn.meta as { currency?: string } | null)?.currency;
+  const currency = session?.currency ?? (txn.plan ? termsOf(txn.plan.terms).currency : (metaCurrency ?? null));
   if (!currency) throw badRequest('no_checkout', 'This payment has no checkout or plan.');
 
   const verified = await mockPayment({
@@ -43,7 +44,8 @@ sandboxRouter.post('/mock-pay/:reference', async (req, res) => {
     currency,
     email: txn.customer.email,
     pvFee: txn.pvFeeKobo,
-    subaccount: subaccountFor(txn.merchant, txn.mode),
+    // a card check is paid to PennyVault itself, not to the store
+    subaccount: txn.kind === 'CARD_CHECK' ? null : subaccountFor(txn.merchant, txn.mode),
   });
 
   if (outcome === 'success') {

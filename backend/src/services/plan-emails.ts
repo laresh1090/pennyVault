@@ -1,6 +1,9 @@
 /*
  * The emails sent about a plan after it is created: reminders, overdue notices, failed charges,
- * receipts, "paid in full", expiring cards, and the store's alerts.
+ * receipts, "paid in full" (or paid off early), expiring cards, a changed card, and the store's alerts.
+ *
+ * Buyer emails link to the customer portal with a signed sign-in link that opens this plan
+ * (lib/paylink.ts portalLink, 7 days): from there the buyer pays, pays off or changes card.
  *
  * Every function here only QUEUES a message (notify) with a dedupe key that names exactly what it
  * is about, so a job that runs twice, or a retried webhook, never sends anything twice.
@@ -13,7 +16,7 @@ import { db } from '../db';
 import { config } from '../config';
 import { daysBetween, formatDay, today } from '../lib/dates';
 import { formatLongDate, formatMoney } from '../lib/format';
-import { payLink } from '../lib/paylink';
+import { portalLink } from '../lib/paylink';
 import { notify } from './notifications';
 import { chargeFor, termsOf, type PlanTerms } from './collections-rules';
 import { isInstallmentUnpaid } from './plan-state';
@@ -62,6 +65,8 @@ const planLink = (p: FullPlan) => `${config.MERCHANT_APP_URL}/dashboard/installm
 const testFlag = (p: FullPlan) => (p.mode === 'TEST' ? 'yes' : '');
 const fullName = (c: Customer) => `${c.firstName} ${c.lastName}`.trim();
 const common = (p: FullPlan) => ({ mode: p.mode, channel: 'EMAIL' as const, planId: p.id });
+/** The buyer's sign-in link to the portal, opening this plan. */
+const buyerLink = (p: Pick<FullPlan, 'id' | 'customerId'>) => portalLink(p.customerId, p.id);
 
 /** Data for customer_payment_reminder, shared with the store's "Send reminder" button. */
 export function reminderData(p: FullPlan, inst: Installment, t: PlanTerms, on: Date = today()): Record<string, string> {
@@ -82,7 +87,7 @@ export function reminderData(p: FullPlan, inst: Installment, t: PlanTerms, on: D
     card: autopayCard(p),
     remaining: m(remainingCharge(p, t)),
     contact: contactOf(p),
-    link: payLink(p.id),
+    link: buyerLink(p),
   };
 }
 
@@ -127,7 +132,7 @@ export async function sendChargeFailed(p: FullPlan, inst: Installment, txn: { id
       reason: (txn.failureReason || 'the bank declined it').replace(/\.$/, ''),
       retry: retryAt ? formatLongDate(formatDay(retryAt)) : '',
       contact: contactOf(p),
-      link: payLink(p.id),
+      link: buyerLink(p),
     },
   });
 }
@@ -155,14 +160,28 @@ export async function sendInstallmentReceipt(p: FullPlan, inst: Installment, txn
       remaining: m(remainingCharge(p, t)),
       next: next ? `${m(chargeFor(t.quote, next.sequence, next.lateFeeKobo).chargeKobo)} on ${formatLongDate(formatDay(next.dueDate))}` : '',
       last: next ? 'no' : 'yes',
+      link: buyerLink(p),
     },
   });
 }
 
-/** The last payment is in: tell the buyer and the store. */
-export async function sendPlanCompleted(p: FullPlan): Promise<void> {
+export interface PayoffDone {
+  chargeKobo: bigint;
+  discountKobo: bigint;
+  reference: string;
+  paidAt: Date;
+}
+
+/**
+ * The last payment is in (or the buyer paid everything off early): tell the buyer and the store.
+ * The total is what the buyer really paid: every successful payment, refunds taken off.
+ */
+export async function sendPlanCompleted(p: FullPlan, opts: { payoff?: PayoffDone } = {}): Promise<void> {
   const t = termsOf(p.terms);
-  const total = formatMoney(t.quote.customerTotalKobo, t.currency);
+  const paid = await db.transaction.aggregate({ where: { planId: p.id, kind: { in: ['FIRST_INSTALLMENT', 'INSTALLMENT', 'PAYOFF'] }, status: { in: ['SUCCESS', 'PARTIALLY_REFUNDED'] }, needsReview: false }, _sum: { amountKobo: true, refundedKobo: true } });
+  const total = formatMoney((paid._sum.amountKobo ?? 0n) - (paid._sum.refundedKobo ?? 0n), t.currency);
+  const po = opts.payoff;
+  const payoff = po ? `You paid off the plan early with ${formatMoney(po.chargeKobo, t.currency)} on ${formatLongDate(formatDay(po.paidAt))} (reference ${po.reference}).${po.discountKobo > 0n ? ` The early payoff discount saved you ${formatMoney(po.discountKobo, t.currency)}.` : ''}` : '';
   const store = p.merchant.businessName;
   await notify({
     ...common(p),
@@ -174,8 +193,10 @@ export async function sendPlanCompleted(p: FullPlan): Promise<void> {
       store,
       item: p.itemName,
       total,
+      payoff,
       release: p.releaseStatus === 'RELEASED' ? '' : RELEASE_BUYER[p.releasePolicy](store),
       contact: contactOf(p),
+      link: buyerLink(p),
     },
   });
   await notify({
@@ -188,6 +209,7 @@ export async function sendPlanCompleted(p: FullPlan): Promise<void> {
       customer: fullName(p.customer),
       item: p.itemName,
       total,
+      payoff: po ? `Paid off early${po.discountKobo > 0n ? ` with your ${formatMoney(po.discountKobo, t.currency)} early payoff discount` : ''}.` : '',
       release: p.releaseStatus === 'RELEASED' ? '' : 'Remember to hand over the item and mark it released in your dashboard.',
       test: testFlag(p),
       link: planLink(p),
@@ -261,7 +283,7 @@ export async function sendCardExpiring(p: FullPlan, lastDue: Date): Promise<void
       expiry: month.toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' }),
       last: formatLongDate(formatDay(lastDue)),
       contact: contactOf(p),
-      link: payLink(p.id),
+      link: buyerLink(p),
     },
   });
 }
@@ -281,6 +303,24 @@ export async function sendRefundFailed(p: FullPlan, txn: { paystackRef: string }
       reference: txn.paystackRef,
       test: testFlag(p),
       link: planLink(p),
+    },
+  });
+}
+
+/** The buyer saved a new card for the automatic payments (portal). Sent so they notice if it wasn't them. */
+export async function sendCardChanged(p: FullPlan, card: string, txn: { id: string }): Promise<void> {
+  await notify({
+    ...common(p),
+    to: p.customer.email,
+    template: 'customer_card_changed',
+    dedupeKey: `card-changed-${txn.id}`,
+    data: {
+      name: p.customer.firstName,
+      store: p.merchant.businessName,
+      item: p.itemName,
+      card,
+      contact: contactOf(p),
+      link: buyerLink(p),
     },
   });
 }

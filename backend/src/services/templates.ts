@@ -1,5 +1,6 @@
 // Every email PennyVault sends. Values are always HTML-escaped. Missing optional lines
-// (undefined) are left out. Every customer email about money has a "Pay" button (a pay link).
+// (undefined) are left out. Customer emails about a plan have a button that signs the buyer in to
+// the customer portal on that plan (a 7-day sign-in link), where they pay, pay off or change card.
 
 export type TemplateData = Record<string, string>;
 export interface Rendered {
@@ -72,6 +73,21 @@ export const templates = {
       BUYER_FOOTER,
     ),
 
+  // Sign in to the customer portal (/account) with an emailed code.
+  customer_portal_code: (d: TemplateData) =>
+    email(
+      `${d.code} is your PennyVault sign-in code`,
+      [
+        `Hi ${d.name},`,
+        'Use this code to sign in and manage your installment plans:',
+        d.code,
+        'It expires in 10 minutes. Never share it with anyone, including a store.',
+        "If you didn't try to sign in, ignore this email: nobody can sign in without the code.",
+      ],
+      undefined,
+      BUYER_FOOTER,
+    ),
+
   // data.schedule: one payment per line, "13 January 2027: ₦143,000"
   customer_plan_created: (d: TemplateData) =>
     email(
@@ -85,7 +101,7 @@ export const templates = {
         d.release,
         `Questions about the item or a refund? Contact ${d.store} at ${d.contact}.`,
       ],
-      undefined,
+      d.link ? { label: 'Manage your plan', url: d.link } : undefined,
       BUYER_FOOTER,
     ),
 
@@ -97,8 +113,9 @@ export const templates = {
         `We received your payment of ${d.amount} for ${d.item} (payment ${d.sequence} of ${d.tenure}).`,
         `Paid on ${d.date}${d.card ? ` with your ${d.card}` : ''}. Reference: ${d.reference}.`,
         d.last === 'yes' ? 'That was your last payment. Thank you!' : `Left to pay: ${d.remaining}. Next payment: ${d.next}.`,
+        d.link ? 'Your receipts are in your PennyVault account, where you can also pay early or pay off the plan.' : undefined,
       ],
-      undefined,
+      d.link ? { label: 'View your plan', url: d.link } : undefined,
       BUYER_FOOTER,
     ),
 
@@ -116,7 +133,7 @@ export const templates = {
         `Left to pay on this plan: ${d.remaining}.`,
         `Questions? Contact ${d.store} at ${d.contact}.`,
       ],
-      d.link && !d.card ? { label: `Pay ${d.amount}`, url: d.link } : undefined,
+      d.link ? (d.card ? { label: 'Manage your plan', url: d.link } : { label: `Pay ${d.amount}`, url: d.link }) : undefined,
       BUYER_FOOTER,
     ),
 
@@ -153,12 +170,15 @@ export const templates = {
       `Paid in full: ${d.item}`,
       [
         `Hi ${d.name},`,
-        `You have made every payment on your plan for ${d.item} with ${d.store} (${d.total} in total). Thank you!`,
+        d.payoff
+          ? `Your plan for ${d.item} with ${d.store} is paid off (${d.total} in total). Thank you!`
+          : `You have made every payment on your plan for ${d.item} with ${d.store} (${d.total} in total). Thank you!`,
+        d.payoff || undefined,
         'Your card will not be charged again for this plan.',
         d.release,
         `Questions? Contact ${d.store} at ${d.contact}.`,
       ],
-      undefined,
+      d.link ? { label: 'View your receipts', url: d.link } : undefined,
       BUYER_FOOTER,
     ),
 
@@ -168,10 +188,24 @@ export const templates = {
       [
         `Hi ${d.name},`,
         `Your ${d.card} expires at the end of ${d.expiry}, but your plan with ${d.store} for ${d.item} runs until ${d.last}.`,
-        'Payments after the card expires will fail. When that happens you can pay with a new card using the button below.',
+        'Payments after the card expires will fail. Change the card for your automatic payments before then, using the button below.',
         `Questions? Contact ${d.store} at ${d.contact}.`,
       ],
-      { label: 'Pay with another card', url: d.link },
+      { label: 'Change your card', url: d.link },
+      BUYER_FOOTER,
+    ),
+
+  // The buyer saved a new card for the automatic payments in the portal.
+  customer_card_changed: (d: TemplateData) =>
+    email(
+      `Your card for ${d.item} was changed`,
+      [
+        `Hi ${d.name},`,
+        `Your automatic payments for ${d.item} with ${d.store} will now be taken from your ${d.card}.`,
+        'A small check payment was made on the card and refunded straight away; your bank may show both for a few days.',
+        "If you didn't do this, sign in with the button below and contact " + d.store + ' at ' + d.contact + ' at once.',
+      ],
+      { label: 'View your plan', url: d.link },
       BUYER_FOOTER,
     ),
 
@@ -234,6 +268,7 @@ export const templates = {
       [
         `Hi ${d.store},`,
         `${d.customer} made every payment on their plan for ${d.item} (${d.total}).`,
+        d.payoff || undefined,
         d.release,
         d.test ? 'This is a test-mode plan: no real money moved.' : undefined,
       ],

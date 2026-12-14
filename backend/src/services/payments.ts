@@ -13,6 +13,10 @@
  *      ledger lines that add up to zero, saved card (encrypted), Plan + Installments from the
  *      FROZEN quote, checkout COMPLETED
  *   6. after it commits: emails to the buyer (plan + receipt) and the store (new plan)
+ *
+ * Each kind of payment has its own last step: FIRST_INSTALLMENT makes the plan, INSTALLMENT pays
+ * one installment (automatic charge, pay link or portal), PAYOFF pays everything left (portal),
+ * CARD_CHECK saves a new card and is refunded at once (portal).
  */
 
 import type { Mode, Transaction } from '@prisma/client';
@@ -24,6 +28,7 @@ import { encrypt } from '../lib/crypto';
 import { parseDay, today } from '../lib/dates';
 import { formatLongDate, formatMoney } from '../lib/format';
 import { paystack, type Verified } from '../lib/paystack';
+import { portalLink } from '../lib/paylink';
 import { quoteFromJson, quoteToJson, type Quote } from './quote';
 import {
   canInstallment,
@@ -37,7 +42,8 @@ import {
 import { subaccountFor } from './subaccounts';
 import { notify } from './notifications';
 import { nextRetryAt, termsOf } from './collections-rules';
-import { cardLabel, loadFullPlan, RELEASE_BUYER, RELEASE_STORE, sendChargeFailed, sendInstallmentReceipt, sendPlanCompleted } from './plan-emails';
+import { cardLabel, loadFullPlan, RELEASE_BUYER, RELEASE_STORE, sendCardChanged, sendChargeFailed, sendInstallmentReceipt, sendPlanCompleted } from './plan-emails';
+import { payoffQuote, type PayoffInstallment } from './portal-rules';
 
 // ---------------------------------------------------------------- pure helpers
 
@@ -109,7 +115,7 @@ export async function confirmPayment(mode: Mode, reference: string): Promise<Con
     if (txn) logger.warn({ reference, mode }, 'payment: reference belongs to the other mode');
     return { outcome: 'unknown' };
   }
-  if (txn.status === 'SUCCESS') return { outcome: 'already', planId: txn.planId };
+  if (txn.status === 'SUCCESS' || txn.status === 'REFUNDED' || txn.status === 'PARTIALLY_REFUNDED') return { outcome: 'already', planId: txn.planId };
   if (txn.needsReview) return { outcome: 'review', reason: txn.reviewNote ?? 'Waiting for review', planId: txn.planId };
 
   const v = await paystack.verify(mode, reference);
@@ -126,8 +132,10 @@ export async function confirmPayment(mode: Mode, reference: string): Promise<Con
 
   if (txn.kind === 'FIRST_INSTALLMENT') return completeFirstInstallment(txn, v);
   if (txn.kind === 'INSTALLMENT') return completeInstallment(txn, v);
-  // Payoffs and card checks come with the customer portal (M8). Never drop money silently.
-  return flag(txn, v, `A ${txn.kind} payment can't be processed yet`);
+  if (txn.kind === 'PAYOFF') return completePayoff(txn, v);
+  if (txn.kind === 'CARD_CHECK') return completeCardCheck(txn, v);
+  // A kind we don't know how to apply: never drop money silently.
+  return flag(txn, v, `A ${txn.kind} payment can't be processed`);
 }
 
 /** Was this payment our automatic charge of the saved card (not the buyer paying through a link)? */
@@ -196,26 +204,9 @@ async function completeFirstInstallment(txn: Transaction, v: Verified): Promise<
     }
 
     // The card, for the monthly payments (only a reusable card can be charged again).
-    let authorizationId: string | null = null;
-    let cardLabel: string | null = null;
-    const a = v.authorization;
-    if (a?.reusable && a.authorization_code && (a.channel === 'card' || v.channel === 'card')) {
-      const card = {
-        authorizationCodeEnc: encrypt(a.authorization_code),
-        last4: a.last4,
-        expMonth: a.exp_month,
-        expYear: a.exp_year,
-        cardType: a.card_type?.trim() || null,
-        bank: a.bank ?? null,
-        reusable: true,
-      };
-      const same = await tx.paymentAuthorization.findFirst({ where: { customerId: txn.customerId, mode: txn.mode, signature: a.signature, revokedAt: null } });
-      const saved = same
-        ? await tx.paymentAuthorization.update({ where: { id: same.id }, data: card })
-        : await tx.paymentAuthorization.create({ data: { ...card, mode: txn.mode, customerId: txn.customerId, signature: a.signature } });
-      authorizationId = saved.id;
-      cardLabel = `${card.cardType ? `${card.cardType[0].toUpperCase()}${card.cardType.slice(1)} ` : ''}card ending ${card.last4}`;
-    }
+    const saved = await saveCard(tx, txn, v);
+    const authorizationId = saved?.authorizationId ?? null;
+    const cardLabel = saved?.label ?? null;
 
     const consent = (session.consent ?? {}) as ConsentRecord;
     const statuses = q.schedule.map((_, i) => (i === 0 ? nextInstallmentStatus('UPCOMING', 'PAID') : ('UPCOMING' as const)));
@@ -271,6 +262,33 @@ async function completeFirstInstallment(txn: Transaction, v: Verified): Promise<
   await sendPlanEmails(result, q, txn, v).catch((err) => logger.error({ err, planId: result.planId }, 'plan emails could not be queued'));
   return { outcome: 'completed', planId: result.planId };
 }
+
+/**
+ * Save (or refresh) the buyer's card from a successful card payment, encrypted. Only a reusable
+ * card can be charged again; anything else (a bank transfer, a one-time card) gives null.
+ * The same card (Paystack's signature) updates the row it already has.
+ */
+async function saveCard(tx: Tx, txn: Pick<Transaction, 'customerId' | 'mode'>, v: Verified): Promise<{ authorizationId: string; label: string } | null> {
+  const a = v.authorization;
+  if (!(a?.reusable && a.authorization_code && (a.channel === 'card' || v.channel === 'card'))) return null;
+  const card = {
+    authorizationCodeEnc: encrypt(a.authorization_code),
+    last4: a.last4,
+    expMonth: a.exp_month,
+    expYear: a.exp_year,
+    cardType: a.card_type?.trim() || null,
+    bank: a.bank ?? null,
+    reusable: true,
+  };
+  const same = await tx.paymentAuthorization.findFirst({ where: { customerId: txn.customerId, mode: txn.mode, signature: a.signature, revokedAt: null } });
+  const saved = same
+    ? await tx.paymentAuthorization.update({ where: { id: same.id }, data: card })
+    : await tx.paymentAuthorization.create({ data: { ...card, mode: txn.mode, customerId: txn.customerId, signature: a.signature } });
+  return { authorizationId: saved.id, label: cardLabel(card) };
+}
+
+/** The buyer asked to use the card they pay with for the automatic payments from now on (portal). */
+const wantsCardSaved = (txn: Pick<Transaction, 'meta'>) => Boolean((txn.meta as { saveCard?: boolean } | null)?.saveCard);
 
 // ---------------------------------------------------------------- monthly payments
 
@@ -334,6 +352,8 @@ async function completeInstallment(txn: Transaction, v: Verified): Promise<Confi
       .filter((i) => i.id !== inst.id && isInstallmentUnpaid(i.status))
       .map((i) => i.dueDate)
       .sort((a, b) => a.getTime() - b.getTime())[0];
+    // Paid in the portal with "use this card for my automatic payments": the card replaces the old one.
+    const card = wantsCardSaved(txn) && status !== 'COMPLETED' ? await saveCard(tx, txn, v) : null;
     await tx.plan.update({
       where: { id: p.id },
       data: {
@@ -341,9 +361,10 @@ async function completeInstallment(txn: Transaction, v: Verified): Promise<Confi
         amountPaidKobo: { increment: inst.amountKobo },
         nextDueDate: nextDue ?? null,
         completedAt: status === 'COMPLETED' ? paidAt : null,
+        ...(card ? { authorizationId: card.authorizationId, autopay: true } : {}),
       },
     });
-    return { kind: 'paid' as const, before: p.status, status, installmentId: inst.id };
+    return { kind: 'paid' as const, before: p.status, status, installmentId: inst.id, card: card?.label ?? null };
   });
 
   if (result.kind === 'already') return { outcome: 'already', planId: txn.planId };
@@ -354,6 +375,9 @@ async function completeInstallment(txn: Transaction, v: Verified): Promise<Confi
   }
 
   logger.info({ planId: plan.id, reference: txn.paystackRef, status: result.status }, '✅ installment paid');
+  if (result.card) {
+    await audit({ actorType: 'CUSTOMER', actorId: txn.customerId, merchantId: plan.merchantId, action: 'plan.card_changed', targetType: 'plan', targetId: plan.id, after: { card: result.card, via: 'payment' } });
+  }
   if (result.status !== result.before) {
     await audit({
       actorType: 'SYSTEM',
@@ -407,6 +431,198 @@ export async function installmentChargeFailed(txnId: string): Promise<void> {
   }
 }
 
+// ---------------------------------------------------------------- payoff (customer portal)
+
+interface PayoffMeta {
+  sequences?: number[];
+  discountKobo?: string;
+}
+
+/**
+ * The buyer paid everything that was left (portal). Every unpaid installment becomes PAID and the
+ * plan PAID_OFF. The amount was worked out when the payment started; if the plan changed since
+ * (a monthly payment came in meanwhile), the money is recorded but flagged: someone checks it and
+ * refunds what is too much.
+ */
+async function completePayoff(txn: Transaction, v: Verified): Promise<ConfirmOutcome> {
+  if (!txn.planId) return flag(txn, v, 'Payoff without a plan');
+  const plan = await db.plan.findUnique({ where: { id: txn.planId }, include: { merchant: true } });
+  if (!plan) return flag(txn, v, 'Payoff for a missing plan');
+  const t = termsOf(plan.terms);
+
+  const problems = paymentProblems(v, { amountKobo: txn.amountKobo, currency: t.currency, subaccount: subaccountFor(plan.merchant, txn.mode) });
+  if (problems.length) return flag(txn, v, `Payment doesn't match: ${problems.join('; ')}`);
+
+  const split = splitOf(v, txn.pvFeeKobo);
+  const paidAt = v.paid_at ? new Date(v.paid_at) : new Date();
+  const paidFields = {
+    status: 'SUCCESS' as const,
+    paidAt,
+    channel: v.channel,
+    paystackFeeKobo: split.paystackFeeKobo,
+    pvFeeKobo: split.pvFeeKobo,
+    merchantNetKobo: split.merchantNetKobo,
+    failureReason: null,
+    raw: toJson(withoutSecrets(v)),
+  };
+  const ledger = ledgerLines(split).map((l) => ({ mode: txn.mode, transactionId: txn.id, account: l.account, amountKobo: l.amountKobo }));
+  const meta = (txn.meta ?? {}) as PayoffMeta;
+
+  const result = await db.$transaction(async (tx) => {
+    await lockPlan(tx, plan.id);
+    await lock(tx, 'Transaction', txn.id);
+    const fresh = await tx.transaction.findUniqueOrThrow({ where: { id: txn.id } });
+    if (fresh.status === 'SUCCESS') return { kind: 'already' as const };
+    const p = await tx.plan.findUniqueOrThrow({ where: { id: plan.id }, include: { installments: true } });
+    const q = payoffQuote(t, p.installments as PayoffInstallment[]);
+    const same = q && q.chargeKobo === txn.amountKobo && q.sequences.join(',') === (meta.sequences ?? []).join(',');
+
+    if (!isPlanOpen(p.status) || !same) {
+      const reason = !isPlanOpen(p.status)
+        ? `The plan was ${p.status.toLowerCase().replace('_', ' ')} when this payoff came in. Refund it.`
+        : 'The plan changed before this payoff came in (another payment was made). Check it and refund what is too much.';
+      await tx.transaction.update({ where: { id: txn.id }, data: { ...paidFields, needsReview: true, reviewNote: reason } });
+      await tx.ledgerEntry.createMany({ data: ledger });
+      return { kind: 'review' as const, reason };
+    }
+
+    await tx.transaction.update({ where: { id: txn.id }, data: paidFields });
+    await tx.ledgerEntry.createMany({ data: ledger });
+    const unpaid = p.installments.filter((i) => isInstallmentUnpaid(i.status));
+    for (const i of unpaid) {
+      await tx.installment.update({ where: { id: i.id }, data: { status: nextInstallmentStatus(i.status as InstallmentStatus, 'PAID'), paidAt, nextAttemptAt: null } });
+    }
+    const status = settlePlanStatus(p.status as PlanStatus, p.installments.map(() => 'PAID' as const), { payoff: true });
+    await tx.plan.update({
+      where: { id: p.id },
+      data: { status, amountPaidKobo: { increment: q.balanceKobo - q.discountKobo }, nextDueDate: null, completedAt: paidAt },
+    });
+    return { kind: 'paid' as const, before: p.status, status, q };
+  });
+
+  if (result.kind === 'already') return { outcome: 'already', planId: txn.planId };
+  if (result.kind === 'review') {
+    logger.error({ reference: txn.paystackRef, reason: result.reason }, 'payment flagged for review');
+    await audit({ actorType: 'SYSTEM', merchantId: txn.merchantId, action: 'payment.flagged', targetType: 'transaction', targetId: txn.id, after: { reason: result.reason } });
+    return { outcome: 'review', reason: result.reason, planId: txn.planId };
+  }
+
+  logger.info({ planId: plan.id, reference: txn.paystackRef }, '✅ plan paid off');
+  await audit({
+    actorType: 'SYSTEM',
+    merchantId: plan.merchantId,
+    action: 'plan.paid_off',
+    targetType: 'plan',
+    targetId: plan.id,
+    before: { status: result.before },
+    after: { status: result.status, reference: txn.paystackRef, amountKobo: txn.amountKobo.toString(), discountKobo: result.q.discountKobo.toString() },
+  });
+  try {
+    await sendPlanCompleted(await loadFullPlan(plan.id), { payoff: { chargeKobo: txn.amountKobo, discountKobo: result.q.discountKobo, reference: txn.paystackRef, paidAt } });
+  } catch (err) {
+    logger.error({ err, planId: plan.id }, 'payoff emails could not be queued');
+  }
+  return { outcome: 'completed', planId: plan.id };
+}
+
+// ---------------------------------------------------------------- card check (customer portal)
+
+export interface CardCheckMeta {
+  planId?: string;
+  currency?: string;
+  /** set once the payment is processed: the card became the plan's card */
+  cardSaved?: boolean;
+  card?: string;
+  refunds?: unknown[];
+}
+
+/**
+ * A small payment that proves a new card works and gets Paystack to give us a reusable code for
+ * it. It goes to PennyVault (no store subaccount) and is refunded at once; PennyVault pays
+ * Paystack's small fee. The card then replaces the plan's card and automatic payments are on.
+ */
+async function completeCardCheck(txn: Transaction, v: Verified): Promise<ConfirmOutcome> {
+  const meta = (txn.meta ?? {}) as CardCheckMeta;
+  const plan = meta.planId ? await db.plan.findUnique({ where: { id: meta.planId } }) : null;
+  if (!plan) return flag(txn, v, 'Card check without a plan. Refund it.');
+  const problems = paymentProblems(v, { amountKobo: txn.amountKobo, currency: meta.currency ?? termsOf(plan.terms).currency, subaccount: null });
+  if (problems.length) return flag(txn, v, `Card check doesn't match: ${problems.join('; ')}. Refund it.`);
+
+  const amount = BigInt(v.amount);
+  const fee = BigInt(v.fees ?? 0);
+  const paidAt = v.paid_at ? new Date(v.paid_at) : new Date();
+  const result = await db.$transaction(async (tx) => {
+    await lockPlan(tx, plan.id);
+    await lock(tx, 'Transaction', txn.id);
+    const fresh = await tx.transaction.findUniqueOrThrow({ where: { id: txn.id } });
+    if (fresh.status !== 'PENDING') return null;
+    const p = await tx.plan.findUniqueOrThrow({ where: { id: plan.id } });
+    const card = isPlanOpen(p.status) ? await saveCard(tx, txn, v) : null;
+    if (card) await tx.plan.update({ where: { id: p.id }, data: { authorizationId: card.authorizationId, autopay: true } });
+    await tx.transaction.update({
+      where: { id: txn.id },
+      data: {
+        status: 'SUCCESS',
+        paidAt,
+        channel: v.channel,
+        paystackFeeKobo: fee,
+        pvFeeKobo: amount - fee,
+        merchantNetKobo: 0n,
+        failureReason: null,
+        raw: toJson(withoutSecrets(v)),
+        meta: toJson({ ...meta, cardSaved: Boolean(card), card: card?.label }),
+      },
+    });
+    await tx.ledgerEntry.createMany({
+      data: [
+        { mode: txn.mode, transactionId: txn.id, account: 'CUSTOMER_PAYMENT', amountKobo: amount },
+        ...(fee ? [{ mode: txn.mode, transactionId: txn.id, account: 'PAYSTACK_FEE', amountKobo: -fee }] : []),
+        { mode: txn.mode, transactionId: txn.id, account: 'PV_REVENUE', amountKobo: -(amount - fee) },
+      ],
+    });
+    return { card };
+  });
+  if (!result) return { outcome: 'already', planId: plan.id };
+
+  // Give the money back straight away. If Paystack refuses, someone refunds it by hand.
+  try {
+    const r = await paystack.refund(txn.mode, { transaction: txn.paystackRef, amount, merchant_note: 'Card check for a new card (PennyVault)', customer_note: 'Card check refunded' });
+    await db.$transaction(async (tx) => {
+      await lock(tx, 'Transaction', txn.id);
+      const fresh = await tx.transaction.findUniqueOrThrow({ where: { id: txn.id } });
+      const m = (fresh.meta ?? {}) as CardCheckMeta;
+      await tx.transaction.update({
+        where: { id: txn.id },
+        data: {
+          refundedKobo: amount,
+          status: 'REFUNDED',
+          meta: toJson({ ...m, refunds: [...(m.refunds ?? []), { paystackId: r.id, status: r.status, amountKobo: amount, at: new Date().toISOString() }] }),
+        },
+      });
+      await tx.ledgerEntry.createMany({
+        data: [
+          { mode: txn.mode, transactionId: txn.id, account: 'PV_REVENUE', amountKobo: amount },
+          { mode: txn.mode, transactionId: txn.id, account: 'REFUND', amountKobo: -amount },
+        ],
+      });
+    });
+  } catch (err) {
+    logger.error({ err, reference: txn.paystackRef }, 'card check could not be refunded');
+    await db.transaction.update({ where: { id: txn.id }, data: { needsReview: true, reviewNote: 'Card check could not be refunded automatically. Refund it by hand.' } });
+  }
+
+  if (result.card) {
+    logger.info({ planId: plan.id, reference: txn.paystackRef }, '💳 plan card changed');
+    await audit({ actorType: 'CUSTOMER', actorId: txn.customerId, merchantId: plan.merchantId, action: 'plan.card_changed', targetType: 'plan', targetId: plan.id, after: { card: result.card.label, via: 'card_check' } });
+    try {
+      await sendCardChanged(await loadFullPlan(plan.id), result.card.label, txn);
+    } catch (err) {
+      logger.error({ err, planId: plan.id }, 'card changed email could not be queued');
+    }
+  }
+  return { outcome: 'completed', planId: plan.id };
+}
+
 // ---------------------------------------------------------------- emails after a new plan
 
 async function sendPlanEmails(created: Created, q: Quote, txn: Transaction, v: Verified): Promise<void> {
@@ -434,6 +650,7 @@ async function sendPlanEmails(created: Created, q: Quote, txn: Transaction, v: V
       card: plan.autopay && created.cardLabel ? created.cardLabel : '',
       release: RELEASE_BUYER[plan.releasePolicy](store),
       contact: plan.merchant.supportEmail ?? plan.merchant.email,
+      link: portalLink(plan.customerId, plan.id),
     },
   });
   await notify({
@@ -454,6 +671,7 @@ async function sendPlanEmails(created: Created, q: Quote, txn: Transaction, v: V
       remaining: m(q.customerTotalKobo - first.chargeKobo),
       next: next ? `${m(next.chargeKobo)} on ${formatLongDate(next.dueDate)}` : '',
       last: next ? 'no' : 'yes',
+      link: portalLink(plan.customerId, plan.id),
     },
   });
   await notify({

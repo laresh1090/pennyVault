@@ -1,16 +1,14 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { db, toJson } from '../../db';
+import { db } from '../../db';
 import { config } from '../../config';
-import { AppError, conflict, notFound } from '../../lib/errors';
-import { newReference } from '../../lib/crypto';
+import { AppError, notFound } from '../../lib/errors';
 import { formatDay } from '../../lib/dates';
 import { rateLimit } from '../../lib/ratelimit';
-import { paystack } from '../../lib/paystack';
 import { readPayToken } from '../../lib/paylink';
 import { redis } from '../../redis';
 import { confirmPayment } from '../../services/payments';
-import { subaccountFor } from '../../services/subaccounts';
+import { startInstallmentPayment } from '../../services/portal';
 import { chargeFor, termsOf } from '../../services/collections-rules';
 import { isInstallmentUnpaid, isPlanOpen } from '../../services/plan-state';
 
@@ -23,7 +21,8 @@ import { isInstallmentUnpaid, isPlanOpen } from '../../services/plan-state';
  *
  * The token is signed (lib/paylink.ts): it names one plan and expires. The buyer pays with any
  * card on Paystack's page; the payment is an INSTALLMENT like our automatic charge, confirmed the
- * same way (verify). It does NOT replace the saved card: that comes with the portal (M8).
+ * same way (verify). It does NOT replace the saved card: the customer portal (/account) does that.
+ * New emails link to the portal instead; pay links already sent keep working until they expire.
  */
 export const payRouter = Router();
 
@@ -42,13 +41,6 @@ async function planFor(token: string) {
   if (!p) throw notFound('Payment link');
   return p;
 }
-
-/** A charge of the saved card still waiting on Paystack: paying now could pay twice. */
-const chargeRunning = (installmentId: string) =>
-  db.transaction.findFirst({
-    where: { installmentId, kind: 'INSTALLMENT', status: 'PENDING', createdAt: { gt: new Date(Date.now() - 48 * 3_600_000) }, meta: { path: ['auto'], equals: true } },
-    select: { id: true },
-  });
 
 payRouter.get('/:token', async (req, res) => {
   await rateLimit(`pay-view:${req.ip}`, 60, 60);
@@ -76,45 +68,7 @@ payRouter.get('/:token', async (req, res) => {
 payRouter.post('/:token', async (req, res) => {
   await rateLimit(`pay-start:${req.ip}`, 10, 60);
   const p = await planFor(req.params.token);
-  if (!isPlanOpen(p.status)) throw conflict('plan_closed', 'This plan is finished or cancelled: there is nothing to pay.');
-  const next = p.installments.find((i) => isInstallmentUnpaid(i.status));
-  if (!next) throw conflict('nothing_due', 'Every payment on this plan is already made.');
-  if (await chargeRunning(next.id)) {
-    throw conflict('charge_in_progress', 'We are charging your saved card for this payment right now. Check again in a few minutes.');
-  }
-  const subaccount = subaccountFor(p.merchant, p.mode);
-  if (!subaccount) throw new AppError(409, 'store_not_ready', "This store can't take payments right now.");
-
-  const t = termsOf(p.terms);
-  const { chargeKobo, pvFeeKobo } = chargeFor(t.quote, next.sequence, next.lateFeeKobo);
-  const reference = newReference('in');
-  await db.transaction.create({
-    data: {
-      mode: p.mode,
-      merchantId: p.merchantId,
-      customerId: p.customerId,
-      planId: p.id,
-      installmentId: next.id,
-      kind: 'INSTALLMENT',
-      paystackRef: reference,
-      amountKobo: chargeKobo,
-      pvFeeKobo,
-      meta: toJson({ auto: false, sequence: next.sequence, via: 'pay_link' }),
-    },
-  });
-  const back = `${config.CHECKOUT_URL}/pay/${req.params.token}`;
-  const started = await paystack.initialize(p.mode, {
-    email: p.customer.email,
-    amount: chargeKobo,
-    currency: t.currency,
-    reference,
-    callback_url: back,
-    cancel_url: `${back}?payment=cancelled`,
-    subaccount,
-    transaction_charge: pvFeeKobo,
-    metadata: { planId: p.id, installmentId: next.id, kind: 'INSTALLMENT', sequence: next.sequence },
-  });
-  res.json({ reference, authorizationUrl: started.authorization_url, mock: config.PAYSTACK_MOCK });
+  res.json(await startInstallmentPayment(p, { via: 'pay_link', back: `${config.CHECKOUT_URL}/pay/${req.params.token}` }));
 });
 
 payRouter.get('/:token/status', async (req, res) => {

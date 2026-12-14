@@ -3,7 +3,7 @@ import { db } from '../db';
 import { paystack } from '../lib/paystack';
 import { badRequest } from '../lib/errors';
 
-export function subaccountFor(merchant: Merchant, mode: Mode): string | null {
+export function subaccountFor(merchant: Pick<Merchant, 'paystackSubaccountTest' | 'paystackSubaccountLive'>, mode: Mode): string | null {
   return mode === 'LIVE' ? merchant.paystackSubaccountLive : merchant.paystackSubaccountTest;
 }
 

@@ -137,7 +137,7 @@ describe('monthly charges', () => {
     expect(p.transactions.find((t) => t.kind === 'INSTALLMENT')).toMatchObject({ status: 'FAILED', failureReason: 'Declined' });
     const [mail] = await emails(id, 'customer_charge_failed');
     expect(mail.data).toMatchObject({ sequence: '2', card: 'Visa card ending 4081', reason: 'Declined' });
-    expect((mail.data as { link: string }).link).toMatch(/\/pay\/[a-z0-9]+\.[a-z0-9]+\.[a-f0-9]{32}$/);
+    expect((mail.data as { link: string }).link).toMatch(/\/m\/[a-z0-9]+\.[a-z0-9]+\.[a-f0-9]{32}\?plan=[a-z0-9]+$/);
     expect((mail.data as { retry: string }).retry).not.toBe('');
 
     // too early: nothing happens
@@ -197,7 +197,7 @@ describe('overdue and defaulted', () => {
     await runReminders({ planId: id, on: due });
     const [today] = await emails(id, 'customer_payment_reminder');
     expect(today.data).toMatchObject({ when: 'today', card: '' });
-    expect((today.data as { link: string }).link).toContain('/pay/');
+    expect((today.data as { link: string }).link).toContain('/m/');
 
     // nothing is charged without autopay
     expect((await runCollections({ planId: id, on: due })).charges).toBe(0);
@@ -360,7 +360,7 @@ describe('other jobs and guards', () => {
     for (let i = 0; i < 2; i++) await warnExpiringCards({ planId: id });
     const mails = await emails(id, 'customer_card_expiring');
     expect(mails).toHaveLength(1);
-    expect((mails[0].data as { link: string }).link).toContain('/pay/');
+    expect((mails[0].data as { link: string }).link).toContain('/m/');
   });
 
   it('the simulator: test plans of this store only, the right roles', async () => {

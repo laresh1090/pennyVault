@@ -1,5 +1,4 @@
 import type { Request, Response } from 'express';
-import type { Mode } from '@prisma/client';
 import { redis } from '../redis';
 import { config, isProd } from '../config';
 import { randomToken, sha256 } from './crypto';
@@ -7,7 +6,9 @@ import { randomToken, sha256 } from './crypto';
 export type SessionData =
   | { kind: 'merchant'; userId: string }
   | { kind: 'admin'; adminId: string; twoFactorPassed: boolean }
-  | { kind: 'customer'; customerId: string; mode: Mode };
+  // A buyer in the customer portal: every Customer row of theirs (one per mode, same email).
+  // via: 'code' = signed in with an emailed code, 'link' = with the sign-in link from an email.
+  | { kind: 'customer'; customerIds: string[]; via: 'code' | 'link' };
 
 type Kind = SessionData['kind'];
 export type SessionOf<K extends Kind> = Extract<SessionData, { kind: K }> & { token: string };
@@ -24,7 +25,7 @@ const sessionKey = (tokenHash: string) => `sess:${tokenHash}`;
 function ownerId(d: SessionData): string {
   if (d.kind === 'merchant') return d.userId;
   if (d.kind === 'admin') return d.adminId;
-  return d.customerId;
+  return d.customerIds[0];
 }
 const ownerKey = (kind: Kind, id: string) => `sess-owner:${kind}:${id}`;
 

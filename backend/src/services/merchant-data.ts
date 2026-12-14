@@ -46,6 +46,12 @@ function customerSearch(q: string): Prisma.CustomerWhereInput[] {
 
 // ---------------------------------------------------------------- overview
 
+/**
+ * Card checks (the small refunded payment a buyer makes to save a new card in the portal) are
+ * PennyVault's own money, never the store's: they stay out of every number and list here.
+ */
+const STORE_KINDS: Prisma.TransactionWhereInput = { kind: { not: 'CARD_CHECK' } };
+
 export async function overview(s: Scope, currency: string) {
   const now = today();
   const scopePlan = { merchantId: s.merchantId, mode: s.mode };
@@ -53,7 +59,7 @@ export async function overview(s: Scope, currency: string) {
 
   const [paid, byStatus, outstanding, due30, upcoming, needsReview, activity] = await Promise.all([
     db.transaction.aggregate({
-      where: { ...scopePlan, status: { in: PAID_STATUSES } },
+      where: { ...scopePlan, ...STORE_KINDS, status: { in: PAID_STATUSES } },
       _sum: { amountKobo: true, paystackFeeKobo: true, pvFeeKobo: true, merchantNetKobo: true, refundedKobo: true },
       _count: { _all: true },
     }),
@@ -66,7 +72,7 @@ export async function overview(s: Scope, currency: string) {
       take: 6,
       include: { plan: { select: { id: true, itemName: true, tenure: true, customer: { select: { firstName: true, lastName: true } } } } },
     }),
-    db.transaction.count({ where: { ...scopePlan, needsReview: true } }),
+    db.transaction.count({ where: { ...scopePlan, ...STORE_KINDS, needsReview: true } }),
     recentActivity(s, currency, { take: 8 }),
   ]);
 
@@ -108,7 +114,7 @@ export async function overview(s: Scope, currency: string) {
 export async function badges(s: Scope) {
   const [activePlans, needsReview] = await Promise.all([
     db.plan.count({ where: { merchantId: s.merchantId, mode: s.mode, status: { in: open } } }),
-    db.transaction.count({ where: { merchantId: s.merchantId, mode: s.mode, needsReview: true } }),
+    db.transaction.count({ where: { merchantId: s.merchantId, mode: s.mode, ...STORE_KINDS, needsReview: true } }),
   ]);
   return { activePlans, needsReview };
 }
@@ -136,6 +142,9 @@ const AUDIT_TITLES: Record<string, { title: string; ok: boolean }> = {
   'plan.defaulted': { title: 'Plan defaulted', ok: false },
   'plan.caught_up': { title: 'Back on track', ok: true },
   'plan.completed': { title: 'Paid in full', ok: true },
+  'plan.paid_off': { title: 'Paid off early', ok: true },
+  'plan.card_changed': { title: 'Card changed', ok: true },
+  'plan.autopay_changed': { title: 'Automatic payments changed', ok: true },
   'refund.failed': { title: 'Refund failed', ok: false },
 };
 
@@ -147,7 +156,7 @@ const AUDIT_TITLES: Record<string, { title: string; ok: boolean }> = {
 export async function recentActivity(s: Scope, currency: string, opts: { take: number; planId?: string }): Promise<ActivityEvent[]> {
   const money = (k: bigint) => formatMoney(k, currency);
   const txns = await db.transaction.findMany({
-    where: { merchantId: s.merchantId, mode: s.mode, status: { not: 'PENDING' }, ...(opts.planId ? { planId: opts.planId } : {}) },
+    where: { merchantId: s.merchantId, mode: s.mode, ...STORE_KINDS, status: { not: 'PENDING' }, ...(opts.planId ? { planId: opts.planId } : {}) },
     orderBy: { updatedAt: 'desc' },
     take: opts.take,
     include: { customer: { select: { firstName: true, lastName: true } }, installment: { select: { sequence: true } }, plan: { select: { itemName: true, tenure: true } } },
@@ -218,7 +227,13 @@ export async function recentActivity(s: Scope, currency: string, opts: { take: n
                     ? `${who} caught up on ${p.itemName}`
                     : a.action === 'plan.completed'
                       ? `${who} paid ${p.itemName} in full`
-                      : String(after.message ?? `${p.itemName} for ${who}`);
+                      : a.action === 'plan.paid_off'
+                        ? `${who} paid off ${p.itemName} early${after.discountKobo && after.discountKobo !== '0' ? ` (${money(BigInt(String(after.discountKobo)))} discount)` : ''}`
+                        : a.action === 'plan.card_changed'
+                          ? `${who} now pays ${p.itemName} with their ${String(after.card ?? 'new card')}`
+                          : a.action === 'plan.autopay_changed'
+                            ? `${who} turned automatic payments ${after.autopay ? 'on' : 'off'} for ${p.itemName}`
+                            : String(after.message ?? `${p.itemName} for ${who}`);
     events.push({ id: a.id, type: a.action, ok: meta.ok, title: meta.title, text, at: a.createdAt, planId: p.id });
   }
 
@@ -427,7 +442,7 @@ export async function customerDetail(s: Scope, id: string) {
   const [c, txns] = await Promise.all([
     db.customer.findUniqueOrThrow({ where: { id } }),
     db.transaction.findMany({
-      where: { merchantId: s.merchantId, mode: s.mode, customerId: id, status: { not: 'PENDING' } },
+      where: { merchantId: s.merchantId, mode: s.mode, ...STORE_KINDS, customerId: id, status: { not: 'PENDING' } },
       orderBy: { createdAt: 'desc' },
       take: 50,
       include: { installment: { select: { sequence: true } }, plan: { select: { id: true, itemName: true } } },
@@ -454,6 +469,7 @@ function paymentsWhere(s: Scope, opts: { filter: PaymentFilter; from?: Date; to?
   return {
     merchantId: s.merchantId,
     mode: s.mode,
+    ...STORE_KINDS,
     status: { in: PAYMENT_FILTERS[opts.filter] },
     ...(opts.from || opts.to ? { createdAt: { ...(opts.from ? { gte: opts.from } : {}), ...(opts.to ? { lt: addDays(opts.to, 1) } : {}) } } : {}),
   };

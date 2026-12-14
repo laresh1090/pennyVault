@@ -21,6 +21,7 @@ import { checkoutRouter, widgetRouter } from './routes/public/widget';
 import { checkoutFlowRouter } from './routes/public/checkout-flow';
 import { sandboxRouter } from './routes/public/sandbox';
 import { payRouter } from './routes/public/pay';
+import { portalRouter } from './routes/public/portal';
 import { paystackWebhookRouter } from './routes/webhooks/paystack';
 import './jobs/handlers'; // so queued jobs can also run inline (no Redis)
 
@@ -71,8 +72,11 @@ export function buildApp() {
   app.use('/v1/widget', widgetRouter);
   app.use('/v1/checkout', checkoutRouter);
   app.use('/v1/checkout', checkoutFlowRouter);
-  // Development only: the mock pay page (answers 404 unless PAYSTACK_MOCK=true).
+  // Pay links from emails (signed token).
   app.use('/v1/pay', payRouter);
+  // Customer portal (Bearer token, called through the checkout site's /api rewrite).
+  app.use('/v1/portal', requireJson, portalRouter);
+  // Development only: the mock pay page (answers 404 unless PAYSTACK_MOCK=true).
   app.use('/v1/sandbox', sandboxRouter);
 
   app.use(notFoundHandler);

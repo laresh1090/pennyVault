@@ -308,15 +308,32 @@ export async function settleRefund(
       return { amount, failed: false };
     }
     const refunded = fresh.refundedKobo > amount ? fresh.refundedKobo - amount : 0n;
+    // A card check (portal) is PennyVault's own money, refunded by PennyVault: someone refunds it by hand.
+    const cardCheck = fresh.kind === 'CARD_CHECK';
     await tx.transaction.update({
       where: { id: txn.id },
-      data: { refundedKobo: refunded, status: refunded === 0n ? 'SUCCESS' : 'PARTIALLY_REFUNDED', meta: toJson({ ...meta, refunds }) },
+      data: {
+        refundedKobo: refunded,
+        status: refunded === 0n ? 'SUCCESS' : 'PARTIALLY_REFUNDED',
+        meta: toJson({ ...meta, refunds }),
+        ...(cardCheck ? { needsReview: true, reviewNote: 'The card check refund failed at Paystack. Refund it by hand.' } : {}),
+      },
     });
-    await tx.ledgerEntry.createMany({ data: refundReversalLedger(amount).map((l) => ({ mode, transactionId: txn.id, ...l })) });
-    return { amount, failed: true };
+    const lines = cardCheck
+      ? [
+          { account: 'PV_REVENUE', amountKobo: -amount },
+          { account: 'REFUND', amountKobo: amount },
+        ]
+      : refundReversalLedger(amount);
+    await tx.ledgerEntry.createMany({ data: lines.map((l) => ({ mode, transactionId: txn.id, ...l })) });
+    return { amount, failed: true, cardCheck };
   });
   if (!done) return 'ignored';
   if (!done.failed) return 'updated';
+  if (done.cardCheck) {
+    logger.error({ reference: txn.paystackRef, refundId: input.refundId }, 'card check refund failed at Paystack');
+    return 'updated';
+  }
 
   const plan = txn.planId ? await db.plan.findUnique({ where: { id: txn.planId }, include: { merchant: true } }) : null;
   const currency = plan?.merchant.currency ?? 'NGN';

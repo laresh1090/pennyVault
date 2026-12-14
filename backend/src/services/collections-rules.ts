@@ -7,6 +7,7 @@
  */
 
 import { addDays, daysBetween } from '../lib/dates';
+import type { FeeSettings } from '../lib/money';
 import { quoteFromJson, type Quote } from './quote';
 
 export interface PlanTerms {
@@ -17,6 +18,11 @@ export interface PlanTerms {
   retryDays: number[];
   /** days before the due date to remind, e.g. [3, 1] */
   reminderDaysBefore: number[];
+  /** off the remaining balance when the buyer pays everything early, in bps */
+  earlyPayoffDiscountBps: number;
+  feePaidBy: 'MERCHANT' | 'CUSTOMER';
+  /** PennyVault's fee for this store when the plan was sold */
+  fees: FeeSettings;
   quote: Quote;
 }
 
@@ -25,16 +31,25 @@ const ints = (v: unknown, fallback: number[]): number[] =>
 
 /** Read Plan.terms (JSON, bigints stored as strings). Missing values fall back to the defaults. */
 export function termsOf(terms: unknown): PlanTerms {
-  const t = (terms ?? {}) as { currency?: string; rules?: Record<string, unknown>; quote?: unknown };
+  const t = (terms ?? {}) as { currency?: string; rules?: Record<string, unknown>; fees?: Record<string, unknown>; quote?: unknown };
   const r = t.rules ?? {};
   const quote = quoteFromJson(t.quote);
   const grace = Number(r.graceDays);
+  const discount = Number(r.earlyPayoffDiscountBps);
+  const f = t.fees ?? {};
+  const bps = Number(f.pvFeeBps);
   return {
     currency: t.currency ?? quote.currency,
     graceDays: Number.isInteger(grace) && grace >= 0 ? grace : 14,
     lateFeeKobo: r.lateFeeKobo != null && /^\d+$/.test(String(r.lateFeeKobo)) ? BigInt(String(r.lateFeeKobo)) : 0n,
     retryDays: ints(r.retryDays, [1, 3]),
     reminderDaysBefore: ints(r.reminderDaysBefore, [3, 1]),
+    earlyPayoffDiscountBps: Number.isInteger(discount) && discount > 0 && discount <= 5_000 ? discount : 0,
+    feePaidBy: quote.feePaidBy,
+    fees: {
+      pvFeeBps: Number.isInteger(bps) && bps >= 0 ? bps : 0,
+      pvFeeCapKobo: f.pvFeeCapKobo != null && /^\d+$/.test(String(f.pvFeeCapKobo)) ? BigInt(String(f.pvFeeCapKobo)) : null,
+    },
     quote,
   };
 }

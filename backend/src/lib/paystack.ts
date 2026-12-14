@@ -74,8 +74,9 @@ export interface InitializeInput {
   callback_url: string;
   /** where Paystack's "Cancel payment" goes */
   cancel_url: string;
-  subaccount: string;
-  /** PennyVault's cut, minor units */
+  /** the store's subaccount; null = the money stays with PennyVault (the portal's card check) */
+  subaccount: string | null;
+  /** PennyVault's cut, minor units (ignored without a subaccount) */
   transaction_charge: bigint;
   metadata: Record<string, unknown>;
 }
@@ -185,9 +186,7 @@ const real = {
         currency: input.currency,
         reference: input.reference,
         callback_url: input.callback_url,
-        subaccount: input.subaccount,
-        transaction_charge: Number(input.transaction_charge),
-        bearer: 'subaccount',
+        ...(input.subaccount ? { subaccount: input.subaccount, transaction_charge: Number(input.transaction_charge), bearer: 'subaccount' } : {}),
         channels: ['card'],
         metadata: { ...input.metadata, cancel_action: input.cancel_url },
       })

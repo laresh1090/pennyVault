@@ -9,7 +9,8 @@
  *   <div data-pennyvault data-price="180000" data-item="Rug"></div>   price on the page (only if the
  *                                                        store allows page prices; naira, not kobo)
  *   nothing at all: on a product page the button places itself under "Add to cart"
- *   <a href="#" data-pennyvault-portal>My installments</a>
+ *   <a href="#" data-pennyvault-portal>My installments</a>   the buyer's plans with THIS store
+ *                                                        (overlay; a new tab on small screens)
  *
  * The price shown and charged always comes from PennyVault's server. What this script reads
  * from the page is only a hint (which variant, has the price changed?).
@@ -22,7 +23,7 @@ declare const __PV_API__: string;
 declare const __PV_VERSION__: string;
 
 interface WidgetConfig {
-  store: { name: string; logoUrl: string | null };
+  store: { name: string; slug: string; logoUrl: string | null };
   mode: 'test' | 'live';
   currency: string;
   available: boolean;
@@ -255,15 +256,15 @@ interface Mount {
       if (e.key === 'Escape') closeOverlay();
     };
 
-    function showOverlay(url: string) {
+    function showOverlay(url: string, label = 'PennyVault checkout') {
       closeOverlay();
       overlay = document.createElement('div');
       overlay.setAttribute('role', 'dialog');
-      overlay.setAttribute('aria-label', 'PennyVault checkout');
+      overlay.setAttribute('aria-label', label);
       overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:rgba(15,23,42,.55);display:flex;align-items:center;justify-content:center';
       const frame = document.createElement('iframe');
       frame.src = url;
-      frame.title = 'PennyVault checkout';
+      frame.title = label;
       frame.allow = 'payment';
       frame.style.cssText = 'border:0;width:100%;height:100%;background:transparent';
       const close = document.createElement('button');
@@ -392,11 +393,16 @@ interface Mount {
       true,
     );
 
+    // The buyer's plans with this store only (the portal filters by the store's slug).
     async function openPortal() {
-      const tab = window.open('', '_blank');
+      const small = window.innerWidth < 480;
+      const tab = small ? window.open('', '_blank') : null;
       const cfg = await getConfig();
       if (!cfg) return tab?.close();
-      if (tab) tab.location.href = `${cfg.checkoutOrigin}/account`;
+      checkoutOrigin = cfg.checkoutOrigin;
+      const url = `${cfg.checkoutOrigin}/account?store=${encodeURIComponent(cfg.store.slug)}`;
+      if (tab) tab.location.href = url;
+      else showOverlay(`${url}&embed=1`, 'PennyVault payment plans');
     }
 
     w.PennyVault = {

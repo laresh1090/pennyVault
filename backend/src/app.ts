@@ -14,6 +14,9 @@ import { authRouter } from './routes/auth';
 import { merchantSettingsRouter } from './routes/merchant/settings';
 import { merchantProductsRouter } from './routes/merchant/products';
 import { merchantCatalogRouter } from './routes/merchant/catalog';
+import { merchantPlansRouter } from './routes/merchant/plans';
+import { merchantCustomersRouter } from './routes/merchant/customers';
+import { merchantSandboxRouter } from './routes/merchant/sandbox';
 import { checkoutRouter, widgetRouter } from './routes/public/widget';
 import { checkoutFlowRouter } from './routes/public/checkout-flow';
 import { sandboxRouter } from './routes/public/sandbox';
@@ -50,7 +53,18 @@ export function buildApp() {
   // (same origin, so CORS doesn't apply); CORS here covers a dashboard on its own subdomain.
   const merchantCors = cors({ origin: config.MERCHANT_APP_URL, credentials: true });
   app.use('/v1/auth', merchantCors, requireJson, authRouter);
-  app.use('/v1/merchant', merchantCors, requireJson, requireMerchant, merchantSettingsRouter, merchantProductsRouter, merchantCatalogRouter);
+  app.use(
+    '/v1/merchant',
+    merchantCors,
+    requireJson,
+    requireMerchant,
+    merchantSettingsRouter,
+    merchantProductsRouter,
+    merchantCatalogRouter,
+    merchantPlansRouter,
+    merchantCustomersRouter,
+    merchantSandboxRouter,
+  );
 
   // Public: the script tag on merchants' websites, and the checkout page. Their own CORS (allowed websites only).
   app.use('/v1/widget', widgetRouter);

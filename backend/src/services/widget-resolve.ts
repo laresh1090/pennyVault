@@ -24,6 +24,9 @@ export interface WidgetKey {
   mode: Mode;
 }
 
+/** The store side of a WidgetKey: all the pricing code needs. */
+export type Store = Pick<WidgetKey, 'merchant' | 'rules' | 'mode'>;
+
 /** A public key → its store, or null (unknown, revoked, or Installments not set up). */
 export async function loadWidgetKey(publicKey: string): Promise<WidgetKey | null> {
   if (!/^pk_(test|live)_[A-Za-z0-9]{10,64}$/.test(publicKey)) return null;
@@ -115,7 +118,7 @@ const DISCOVER_TO_UNAVAILABLE: Partial<Record<DiscoverFail, Unavailable>> = {
 };
 
 /** Store-level checks that don't depend on the item. */
-export function storeUnavailable(w: WidgetKey): Unavailable | null {
+export function storeUnavailable(w: Store): Unavailable | null {
   const m = w.merchant;
   if (!m.enabledProducts.includes('installments') || !m.setupDone.includes('installments')) return 'not_enabled';
   if (m.status === 'SUSPENDED' || m.status === 'REJECTED') return 'not_enabled';
@@ -124,7 +127,7 @@ export function storeUnavailable(w: WidgetKey): Unavailable | null {
   return null;
 }
 
-function priceQuotes(w: WidgetKey, item: ResolvedItem, product: Product | null): Resolution {
+function priceQuotes(w: Store, item: ResolvedItem, product: Product | null): Resolution {
   const rules = rulesForItem(w.rules, product?.planOptions ?? null);
   try {
     const quotes = quoteAll({ rules, fees: { pvFeeBps: w.merchant.pvFeeBps, pvFeeCapKobo: w.merchant.pvFeeCapKobo }, currency: w.merchant.currency }, item.priceKobo);
@@ -139,7 +142,7 @@ function priceQuotes(w: WidgetKey, item: ResolvedItem, product: Product | null):
   }
 }
 
-function fromProduct(w: WidgetKey, p: Product, source: ResolvedItem['source'], choice: { ref?: string | null; hint?: PageHint }): ResolvedItem {
+function fromProduct(w: Store, p: Product, source: ResolvedItem['source'], choice: { ref?: string | null; hint?: PageHint }): ResolvedItem {
   const variant = pickVariant(readVariants(p.variants), { ref: choice.ref, sku: choice.hint?.sku, priceKobo: choice.hint?.priceKobo });
   return {
     productId: p.id,
@@ -210,4 +213,27 @@ export async function resolveItem(w: WidgetKey, input: ResolveInput): Promise<Re
 async function touchSeen(p: Product): Promise<void> {
   if (p.lastSeenAt && Date.now() - p.lastSeenAt.getTime() < 60 * 60 * 1000) return;
   await db.product.update({ where: { id: p.id }, data: { lastSeenAt: new Date() } }).catch(() => undefined);
+}
+
+/**
+ * A test checkout started from the dashboard's Sandbox page (TEST mode only): a catalog item, or a
+ * name and price the store types in. The store is signed in, so no website check is needed, and
+ * "server sessions only" stores can try their checkout too.
+ */
+export async function resolveForDashboard(w: Store, input: { productId: string } | { name: string; priceKobo: bigint }): Promise<Resolution> {
+  const blocked = storeUnavailable(w);
+  if (blocked && blocked !== 'server_sessions_only') return no(blocked);
+  if ('productId' in input) {
+    const p = await db.product.findFirst({ where: { merchantId: w.merchant.id, id: input.productId } });
+    if (!p) return no('unknown_product');
+    if (!p.active) return no('hidden');
+    const held = waiting(p);
+    if (held) return no(held);
+    return priceQuotes(w, fromProduct(w, p, p.source === 'website' ? 'website' : 'catalog', {}), p);
+  }
+  return priceQuotes(
+    w,
+    { productId: null, name: input.name, variantName: null, imageUrl: null, priceKobo: input.priceKobo, currency: w.merchant.currency, source: 'catalog', priceFromPage: false },
+    null,
+  );
 }

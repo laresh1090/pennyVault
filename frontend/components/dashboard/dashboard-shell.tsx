@@ -6,7 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { api, ApiError, type Me, type Merchant, type ProductKey } from "@/lib/api";
 import { money as fmtMoney } from "@/lib/money";
 import { confirmAction, showError, showInfo } from "@/lib/alerts";
-import { DashboardContext, PRODUCT_KEYS, PRODUCT_META, type OverviewTab } from "./dashboard-context";
+import { DashboardContext, PRODUCT_KEYS, PRODUCT_META, type Badges, type OverviewTab } from "./dashboard-context";
 
 /*
  * The merchant dashboard frame from residem/app.html: sidebar, top bar, sandbox banner, toast.
@@ -42,6 +42,8 @@ export default function DashboardShell({ children }: { children: React.ReactNode
   const [search, setSearch] = useState(false);
   const [overviewTab, setOverviewTab] = useState<OverviewTab>("overview");
   const [toastMsg, setToastMsg] = useState<{ text: string; id: number } | null>(null);
+  const [badges, setBadges] = useState<Badges>({ activePlans: 0, needsReview: 0 });
+  const [searchText, setSearchText] = useState("");
   const menuRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLDivElement>(null);
 
@@ -104,6 +106,16 @@ export default function DashboardShell({ children }: { children: React.ReactNode
     return () => window.clearTimeout(timer);
   }, [toastMsg]);
 
+  // sidebar numbers: on load, on every page change, and when a page asks
+  const installmentsOn = Boolean(me?.merchant.enabledProducts.includes("installments"));
+  const refreshBadges = useCallback(() => {
+    if (!installmentsOn) return;
+    api<Badges>("/v1/merchant/badges").then(setBadges).catch(() => {});
+  }, [installmentsOn]);
+  useEffect(() => {
+    refreshBadges();
+  }, [refreshBadges, pathname]);
+
   const setMerchant = useCallback((m: Merchant) => setMe((prev) => (prev ? { ...prev, merchant: m } : prev)), []);
 
   const enableProduct = useCallback(
@@ -135,9 +147,9 @@ export default function DashboardShell({ children }: { children: React.ReactNode
   const ctx = useMemo(
     () =>
       me
-        ? { me, setMerchant, toast, enableProduct, money: (minor: number | string) => fmtMoney(minor, me.merchant.currency), overviewTab, setOverviewTab }
+        ? { me, setMerchant, toast, enableProduct, money: (minor: number | string) => fmtMoney(minor, me.merchant.currency), overviewTab, setOverviewTab, badges, refreshBadges }
         : null,
-    [me, setMerchant, toast, enableProduct, overviewTab],
+    [me, setMerchant, toast, enableProduct, overviewTab, badges, refreshBadges],
   );
 
   // ---------------------------------------------------------------- render
@@ -178,7 +190,7 @@ export default function DashboardShell({ children }: { children: React.ReactNode
             <NavLink href="/dashboard" icon="fa-house" active={is("/dashboard")}>Overview</NavLink>
             <div className="d-label">Installments</div>
             <NavLink href="/dashboard/installments" icon="fa-calendar-check" active={is("/dashboard/installments")} off={!on("installments")}>
-              Payment plans {on("installments") && <span className="d-count">0</span>}
+              Payment plans {on("installments") && <span className="d-count">{badges.activePlans}</span>}
             </NavLink>
             <NavLink href="/dashboard/customers" icon="fa-users" active={is("/dashboard/customers")} off={!on("installments")}>Customers</NavLink>
             <NavLink href="/dashboard/products" icon="fa-box" active={is("/dashboard/products")} off={!on("installments")}>Products</NavLink>
@@ -246,11 +258,12 @@ export default function DashboardShell({ children }: { children: React.ReactNode
                   onSubmit={(e) => {
                     e.preventDefault();
                     setSearch(false);
-                    toast("Nothing to search yet. Plans and customers will show up here.");
+                    const q = searchText.trim();
+                    router.push(q ? `/dashboard/installments?q=${encodeURIComponent(q)}` : "/dashboard/installments");
                   }}
                 >
                   <i className="fa-regular fa-magnifying-glass"></i>
-                  <input type="search" placeholder="Search plans or customers" aria-label="Search plans or customers" autoFocus />
+                  <input type="search" placeholder="Search plans: customer, item or plan ID" aria-label="Search plans" value={searchText} onChange={(e) => setSearchText(e.target.value)} autoFocus />
                 </form>
               )}
             </div>

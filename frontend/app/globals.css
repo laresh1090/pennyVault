@@ -864,3 +864,30 @@ html.pv-in-frame .pv-checkout-root { background: transparent; }
 .pv-co-points li { font-size: 12.5px; line-height: 1.4; }
 .pv-co-popup .pv-co-code-btn { text-transform: none; letter-spacing: 0; }
 .pv-co-body .pv-co-code-lead { line-height: 1.5; }
+
+/* ---------- dashboard: plans, customers, payouts (M6) ---------- */
+body.pv-dash .d-activity { list-style: none; margin: 0; padding: 0; }
+body.pv-dash .d-activity li { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--d-line); }
+body.pv-dash .d-card > .d-activity li { padding-left: 22px; padding-right: 22px; }
+body.pv-dash .d-activity li:last-child { border-bottom: 0; }
+body.pv-dash .d-activity li.click { cursor: pointer; }
+body.pv-dash .d-activity li.click:hover { background: #FAFBFB; }
+body.pv-dash .d-act-icon { width: 32px; height: 32px; flex: 0 0 32px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; background: rgba(14, 143, 98, .1); color: var(--primary-color); }
+body.pv-dash .d-act-icon.bad { background: rgba(214, 69, 69, .1); color: var(--d-red); }
+body.pv-dash .d-act-text { flex: 1; min-width: 0; }
+body.pv-dash .d-act-text b { display: block; color: var(--d-text); font-size: 14px; }
+body.pv-dash .d-act-text span { display: block; font-size: 13px; }
+body.pv-dash .d-activity time { white-space: nowrap; }
+body.pv-dash .d-pills-wrap { flex-wrap: wrap; }
+body.pv-dash .d-pills .d-pill-n { display: inline-block; margin-left: 6px; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--d-line); color: var(--d-text); font-size: 11px; line-height: 17px; text-align: center; }
+body.pv-dash .d-search-input { max-width: 280px; padding: 8px 12px; }
+body.pv-dash .d-date { width: auto; padding: 6px 10px; font-size: 13px; }
+body.pv-dash .d-pager { border-top: 1px solid var(--d-line); border-bottom: 0; }
+body.pv-dash .d-btn.danger-fill { background: var(--d-red); border-color: var(--d-red); color: #fff; }
+body.pv-dash .d-btn.danger-fill:hover { filter: brightness(.95); }
+body.pv-dash .d-timeline li.cancelled .d-tl-text b,
+body.pv-dash .d-timeline li.cancelled .d-tl-amt { color: var(--d-muted); text-decoration: line-through; }
+body.pv-dash .d-log .tx { flex: 1; min-width: 0; }
+body.pv-dash .d-log .ok, body.pv-dash .d-log .err { margin-left: 0; }
+body.pv-dash .d-kv.d-kv-2 { grid-template-columns: 1fr 1fr; gap: 10px; }
+body.pv-dash .d-kv.d-kv-2 b { font-size: 14px; }

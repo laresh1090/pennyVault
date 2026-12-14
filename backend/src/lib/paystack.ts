@@ -120,6 +120,23 @@ export interface Verified {
   subaccount?: { subaccount_code?: string } | null;
 }
 
+export interface RefundInput {
+  /** our reference (pv_...) of the payment to refund */
+  transaction: string;
+  /** minor units; at most what is left of that payment */
+  amount: bigint;
+  merchant_note?: string;
+  customer_note?: string;
+}
+
+/** POST /refund answer (only the fields we use). Paystack finishes refunds later (refund.processed). */
+export interface Refund {
+  id: number;
+  status: string; // pending | processing | processed | failed
+  amount: number;
+  currency: string;
+}
+
 // ---------------------------------------------------------------- real calls
 
 const real = {
@@ -164,6 +181,17 @@ const real = {
   /** Ask Paystack what really happened to a payment. Never trust a webhook body on its own. */
   verify: async (mode: Mode, reference: string) =>
     (await request<Verified>(mode, 'GET', `/transaction/verify/${encodeURIComponent(reference)}`)).data,
+
+  /** Give money back to the buyer's card. The store's subaccount funds it (our merchant terms). */
+  refund: async (mode: Mode, input: RefundInput) =>
+    (
+      await request<Refund>(mode, 'POST', '/refund', {
+        transaction: input.transaction,
+        amount: Number(input.amount),
+        merchant_note: input.merchant_note,
+        customer_note: input.customer_note,
+      })
+    ).data,
 };
 
 // ---------------------------------------------------------------- webhook signatures
@@ -248,6 +276,10 @@ const mock: typeof real = {
       return { id: 0, status: 'abandoned', reference, amount: 0, currency: 'NGN', channel: null, fees: null, paid_at: null, gateway_response: 'The transaction was not completed' };
     }
     return JSON.parse(raw) as Verified;
+  },
+  refund: async (_mode, input) => {
+    logger.info({ reference: input.transaction, amount: input.amount.toString() }, '↩️ [MOCK] Paystack refund started');
+    return { id: Math.floor(Math.random() * 1e9), status: 'pending', amount: Number(input.amount), currency: 'NGN' };
   },
 };
 

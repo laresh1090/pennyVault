@@ -18,6 +18,15 @@ export interface DashboardCtx {
   money: (minor: number | string) => string;
   overviewTab: OverviewTab;
   setOverviewTab: (t: OverviewTab) => void;
+  /** sidebar numbers (installments) */
+  badges: Badges;
+  /** load the sidebar numbers again after a change (a plan cancelled...) */
+  refreshBadges: () => void;
+}
+
+export interface Badges {
+  activePlans: number;
+  needsReview: number;
 }
 
 export const DashboardContext = createContext<DashboardCtx | null>(null);

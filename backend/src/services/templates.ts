@@ -1,5 +1,5 @@
 // Every email PennyVault sends. Values are always HTML-escaped. Missing optional lines
-// (undefined) are left out. Reminders and failed-payment emails are added with collections (M7).
+// (undefined) are left out. Automatic reminders and failed-payment emails come with collections (M7).
 
 export type TemplateData = Record<string, string>;
 export interface Rendered {
@@ -97,6 +97,40 @@ export const templates = {
         `We received your payment of ${d.amount} for ${d.item} (payment ${d.sequence} of ${d.tenure}).`,
         `Paid on ${d.date}${d.card ? ` with your ${d.card}` : ''}. Reference: ${d.reference}.`,
         d.last === 'yes' ? 'That was your last payment. Thank you!' : `Left to pay: ${d.remaining}. Next payment: ${d.next}.`,
+      ],
+      undefined,
+      BUYER_FOOTER,
+    ),
+
+  // Sent when the store presses "Send reminder" on a plan (automatic reminders come with M7).
+  customer_payment_reminder: (d: TemplateData) =>
+    email(
+      `Reminder: ${d.amount} due ${d.when} for ${d.item}`,
+      [
+        `Hi ${d.name},`,
+        `This is a reminder from ${d.store} about your installment plan for ${d.item}.`,
+        d.overdue === 'yes'
+          ? `Payment ${d.sequence} of ${d.tenure} (${d.amount}) was due on ${d.date} and hasn't been paid yet.`
+          : `Payment ${d.sequence} of ${d.tenure} (${d.amount}) is due on ${d.date}.`,
+        d.card ? `We will charge your ${d.card} automatically. Please make sure it has enough money.` : undefined,
+        `Left to pay on this plan: ${d.remaining}.`,
+        `Questions? Contact ${d.store} at ${d.contact}.`,
+      ],
+      undefined,
+      BUYER_FOOTER,
+    ),
+
+  customer_plan_cancelled: (d: TemplateData) =>
+    email(
+      `Your installment plan for ${d.item} was cancelled`,
+      [
+        `Hi ${d.name},`,
+        `${d.store} cancelled your installment plan for ${d.item}. You won't be charged again for this plan.`,
+        d.reason ? `Reason given by the store: ${d.reason}` : undefined,
+        d.refund
+          ? `${d.store} is refunding ${d.refund} to your card. Refunds usually reach your account within 5 to 10 working days.`
+          : `No refund was issued with this cancellation. You paid ${d.paid} on this plan.`,
+        `Questions? Contact ${d.store} at ${d.contact}.`,
       ],
       undefined,
       BUYER_FOOTER,

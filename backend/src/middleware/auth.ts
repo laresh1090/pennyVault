@@ -66,3 +66,9 @@ export function merchantCtx(req: Request) {
   if (!req.merchant || !req.mode || !req.user) throw unauthorized();
   return { merchant: req.merchant, mode: req.mode, user: req.user };
 }
+
+/** merchantId + mode for every dashboard query (services/merchant-data.ts). Never query merchant data without it. */
+export function scope(req: Request): { merchantId: string; mode: Mode } {
+  const { merchant, mode } = merchantCtx(req);
+  return { merchantId: merchant.id, mode };
+}

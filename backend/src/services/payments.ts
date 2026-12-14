@@ -113,7 +113,7 @@ export async function confirmPayment(mode: Mode, reference: string): Promise<Con
   }
 
   if (txn.kind !== 'FIRST_INSTALLMENT') {
-    // Monthly charges and payoffs arrive with collections (M6). Never drop money silently.
+    // Monthly charges and payoffs arrive with collections (M7). Never drop money silently.
     return flag(txn, v, `A ${txn.kind} payment can't be processed yet`);
   }
   return completeFirstInstallment(txn, v);

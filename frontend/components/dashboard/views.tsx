@@ -8,106 +8,16 @@ import { countryByCode, currencyByCode } from "@/lib/geo";
 import { OUTLET_KINDS, WEEKDAYS } from "@/components/onboarding/product-setup";
 import { PRODUCT_KEYS, PRODUCT_META, useDashboard } from "./dashboard-context";
 import { AgreementCard, DiscoveryCard, DomainsCard, InstallmentsRulesCard, KeysCard, PriceProtectionCard } from "./installments-settings";
+import { Empty, Head, Loading, ProductOff, Stat, Table, useLoad } from "./ui";
+import { InstallmentsNumbers, RecentActivity } from "./plan-views";
+
+export { CustomersView, InstallmentsView, PayoutsView, SandboxView } from "./plan-views";
 
 /*
- * Dashboard pages (residem/app.html). Plans, customers, payments, affiliates and reports have no
- * API yet, so those parts show their empty state: the screen a new business sees before any data.
- * Account, bank, keys and each product's setup are real.
+ * Dashboard pages (residem/app.html). Installments (plans, customers, payouts, sandbox) live in
+ * plan-views.tsx and read real data. Affiliates and Harjota reports have no API yet, so those parts
+ * show their empty state: the screen a new business sees before any data.
  */
-
-// ==================================================================== shared pieces
-
-function Head({ title, text, children }: { title: React.ReactNode; text: string; children?: React.ReactNode }) {
-  return (
-    <div className="d-head">
-      <div>
-        <h2>{title}</h2>
-        <p>{text}</p>
-      </div>
-      {children}
-    </div>
-  );
-}
-
-function Empty({ icon, title, text, children, compact }: { icon: string; title: string; text: string; children?: React.ReactNode; compact?: boolean }) {
-  return (
-    <div className={`d-empty${compact ? " p-3" : ""}`}>
-      <div className="d-empty-icon"><i className={`fa-regular ${icon}`}></i></div>
-      <h4>{title}</h4>
-      <p>{text}</p>
-      {children}
-    </div>
-  );
-}
-
-function Stat({ label, icon, value, sub }: { label: string; icon: string; value: React.ReactNode; sub: string }) {
-  return (
-    <div className="d-card d-stat">
-      <div className="d-stat-top">
-        {label} <span className="d-chip"><i className={`fa-regular ${icon}`}></i></span>
-      </div>
-      <div className="d-val">{value}</div>
-      <div className="d-sub">{sub}</div>
-    </div>
-  );
-}
-
-function Table({ head, children }: { head: string[]; children?: React.ReactNode }) {
-  return (
-    <div className="d-table-wrap">
-      <table className="d-table">
-        <thead>
-          <tr>
-            {head.map((h) => (
-              <th key={h} className={/^(Total|Amount|Plans|Total paid|Outstanding|Clicks|Sales|Earned)$/.test(h) ? "num" : undefined}>{h}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>{children}</tbody>
-      </table>
-    </div>
-  );
-}
-
-/** Shown on a product's page when the business hasn't turned that product on. */
-function ProductOff({ product }: { product: ProductKey }) {
-  const { enableProduct } = useDashboard();
-  const p = PRODUCT_META[product];
-  return (
-    <div className="d-card d-early">
-      <div className="d-early-icon"><i className={`fa-regular ${p.icon}`}></i></div>
-      <div>
-        <h4>{p.name} isn&apos;t turned on yet</h4>
-        <p>{p.blurb} Turn it on and we&apos;ll take you through a short setup. It uses the same account, script tag and bank details you already have.</p>
-        <button type="button" className="d-btn primary" onClick={() => void enableProduct(product)}>
-          <i className="fa-regular fa-plus"></i> Turn on {p.name}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function useLoad<T>(path: string | null) {
-  const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    if (!path) return;
-    let live = true;
-    api<T>(path)
-      .then((d) => live && setData(d))
-      .catch((e: ApiError) => live && setError(e.message));
-    return () => {
-      live = false;
-    };
-  }, [path]);
-  return { data, error, loading: Boolean(path) && !data && !error };
-}
-
-const Loading = () => (
-  <div className="d-card d-card-body text-center fs-14">
-    <i className="fa-regular fa-spinner fa-spin id-color me-2"></i>Loading...
-  </div>
-);
 
 const pctOf = (bps: number) => `${(bps / 100).toLocaleString("en", { maximumFractionDigits: 2 })}%`;
 
@@ -227,8 +137,14 @@ export function OverviewView() {
                   <h4>Recent activity</h4>
                   <Link href="/dashboard/sandbox" className="d-link fs-13">Event log</Link>
                 </div>
-                <div className="d-fixed-scroll d-fixed-center">
-                  <Empty icon="fa-wave-square" title="No activity yet" text="Payments, new plans, referrals and reports will show up here." />
+                <div className="d-fixed-scroll">
+                  {on("installments") ? (
+                    <RecentActivity />
+                  ) : (
+                    <div className="d-fixed-center h-100">
+                      <Empty icon="fa-wave-square" title="No activity yet" text="Payments, new plans, referrals and reports will show up here." />
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -236,23 +152,7 @@ export function OverviewView() {
         </>
       )}
 
-      {tab === "installments" && on("installments") && (
-        <>
-          <div className="row g-3 mb-3">
-            <div className="col-xl-3 col-sm-6"><Stat label="Total collected" icon="fa-sack-dollar" value={money(0)} sub="in sandbox" /></div>
-            <div className="col-xl-3 col-sm-6"><Stat label="Active plans" icon="fa-calendar-check" value="0" sub="0 completed" /></div>
-            <div className="col-xl-3 col-sm-6"><Stat label="Due in next 30 days" icon="fa-clock" value={money(0)} sub="expected collections" /></div>
-            <div className="col-xl-3 col-sm-6"><Stat label="Outstanding" icon="fa-hourglass-half" value={money(0)} sub="still to be paid" /></div>
-          </div>
-          <div className="d-card mb-4">
-            <div className="d-card-head">
-              <h4>Upcoming payments</h4>
-              <Link href="/dashboard/installments" className="d-link fs-13">View all</Link>
-            </div>
-            <Empty compact icon="fa-calendar" title="Nothing due" text="Upcoming customer payments will appear here." />
-          </div>
-        </>
-      )}
+      {tab === "installments" && on("installments") && <InstallmentsNumbers />}
 
       {tab === "affiliates" && on("affiliates") && (
         <>
@@ -288,61 +188,6 @@ export function OverviewView() {
             <Empty compact icon="fa-envelope-open-text" title="No report yet" text="Your first weekly report will appear here once it's sent." />
           </div>
         </>
-      )}
-    </>
-  );
-}
-
-// ==================================================================== INSTALLMENTS
-
-export function InstallmentsView() {
-  const { me, toast } = useDashboard();
-  const [filter, setFilter] = useState("all");
-  if (!me.merchant.enabledProducts.includes("installments")) {
-    return (
-      <>
-        <Head title="Installments" text="Every customer plan, its payments and what's due next." />
-        <ProductOff product="installments" />
-      </>
-    );
-  }
-  return (
-    <>
-      <Head title="Installments" text="Every customer plan, its payments and what's due next.">
-        <button type="button" className="d-btn" onClick={() => toast("No plans to export yet")}><i className="fa-regular fa-download"></i> Export CSV</button>
-      </Head>
-      <div className="d-card">
-        <div className="d-card-head flex-wrap">
-          <div className="d-pills">
-            {["all", "active", "completed", "cancelled"].map((f) => (
-              <button type="button" key={f} className={filter === f ? "active" : undefined} onClick={() => setFilter(f)}>
-                {f[0].toUpperCase() + f.slice(1)}
-              </button>
-            ))}
-          </div>
-          <input className="d-input" style={{ maxWidth: 260, padding: "8px 12px" }} placeholder="Search customer or item" aria-label="Search plans" />
-        </div>
-        <Table head={["Customer", "Item", "Total", "Progress", "Next due", "Status"]} />
-        <Empty icon="fa-calendar-check" title={filter === "all" ? "No installment plans yet" : `No ${filter} plans`} text='Plans appear here when customers choose "Pay in installments" on your website.'>
-          <Link href="/dashboard/sandbox" className="d-btn primary">Create a test plan</Link>
-        </Empty>
-      </div>
-    </>
-  );
-}
-
-export function CustomersView() {
-  const { me } = useDashboard();
-  return (
-    <>
-      <Head title="Customers" text="People who have checked out with PennyVault. Verified by one-time code." />
-      {me.merchant.enabledProducts.includes("installments") ? (
-        <div className="d-card">
-          <Table head={["Customer", "Phone", "Email", "Plans", "Total paid", "Outstanding"]} />
-          <Empty icon="fa-users" title="No customers yet" text="Customers are added automatically when they start a payment plan." />
-        </div>
-      ) : (
-        <ProductOff product="installments" />
       )}
     </>
   );
@@ -482,41 +327,6 @@ export function HarjotaView() {
             </div>
           )}
         </div>
-      </div>
-    </>
-  );
-}
-
-// ==================================================================== PAYOUTS
-
-export function PayoutsView() {
-  const { me, money } = useDashboard();
-  const { merchant } = me;
-  const bank = merchant.bank;
-  return (
-    <>
-      <Head title="Payouts" text="Your share of each payment is settled to your bank through your Paystack subaccount." />
-      <div className="row g-3 mb-3">
-        <div className="col-lg-5">
-          <div className="d-card d-card-body d-hero-card">
-            <div className="fs-14">Settlement account</div>
-            <h3 className="mt-1 mb-1">{bank?.bankName ?? "No bank added"}</h3>
-            <div className="fs-14 mb-3">{bank ? `•••• ${bank.accountNumberLast4} · ${bank.accountName ?? merchant.businessName}` : merchant.onboarding.needsBank ? "Add your bank to receive payouts" : "Not needed for Harjota on its own"}</div>
-            <div className="d-flex justify-content-between fs-14"><span>Paystack subaccount</span><b className="text-white">{merchant.onboarding.bankDone ? "Created (test)" : "Pending"}</b></div>
-            <div className="d-flex justify-content-between fs-14 mt-1"><span>Settlement</span><b className="text-white">Automatic</b></div>
-          </div>
-        </div>
-        <div className="col-lg-7">
-          <div className="row g-3 h-100">
-            <div className="col-sm-6"><Stat label="Collected" icon="fa-arrow-down" value={money(0)} sub="in sandbox" /></div>
-            <div className="col-sm-6"><Stat label="Payments" icon="fa-receipt" value="0" sub="successful payments" /></div>
-          </div>
-        </div>
-      </div>
-      <div className="d-card">
-        <div className="d-card-head"><h4>Collections</h4><span className="fs-13">Fees are deducted automatically by the split.</span></div>
-        <Table head={["Date", "Customer", "Item", "Reference", "Amount", "Status"]} />
-        <Empty icon="fa-building-columns" title="No payouts yet" text="Settlements will be listed here once customers start paying." />
       </div>
     </>
   );
@@ -772,45 +582,6 @@ export function TeamView() {
             <td>{user.emailVerified ? <span className="d-badge green">Active</span> : <span className="d-badge amber">Email not confirmed</span>}</td>
           </tr>
         </Table>
-      </div>
-    </>
-  );
-}
-
-// ==================================================================== SANDBOX
-
-export function SandboxView() {
-  const { me, toast } = useDashboard();
-  const inst = me.merchant.enabledProducts.includes("installments");
-  return (
-    <>
-      <Head title="Sandbox testing" text="Go through checkout exactly as your customer would, then watch webhooks fire." />
-      <div className="row g-3">
-        <div className="col-xl-5">
-          <div className="d-card d-card-body mb-3">
-            <h4 className="mb-1">1. Test checkout</h4>
-            <p className="fs-14">{inst ? "Opens the checkout page your customers see, using your sandbox keys." : "Test checkout is part of Installments. Turn it on in Settings to try it."}</p>
-            <div className="d-field"><label htmlFor="t-item">Product name</label><input id="t-item" className="d-input" defaultValue="Toyota Corolla 2019" disabled={!inst} /></div>
-            <div className="d-field"><label htmlFor="t-price">Price ({me.merchant.currency})</label><input id="t-price" className="d-input" defaultValue="1,000,000" inputMode="numeric" disabled={!inst} /></div>
-            <button type="button" className="d-btn primary block" disabled={!inst} onClick={() => toast("Test checkout opens once the checkout page is connected")}>
-              <i className="fa-regular fa-arrow-up-right-from-square"></i> Open test checkout
-            </button>
-          </div>
-          <div className="d-card d-card-body">
-            <h4 className="mb-1">2. Simulate payments</h4>
-            <p className="fs-14">Collect the next installment on your latest active test plan.</p>
-            <button type="button" className="d-btn block" disabled={!inst} onClick={() => toast("Create a test plan first")}><i className="fa-regular fa-forward"></i> Collect next payment</button>
-            <div className="d-kv mt-3"><div><small>Test card</small><b>4084 0840 8408 4081</b></div><div><small>Test OTP</small><b>123456</b></div></div>
-          </div>
-        </div>
-        <div className="col-xl-7">
-          <div className="d-card">
-            <div className="d-card-head"><h4>Event log</h4></div>
-            <div className="d-card-body">
-              <div className="d-log"><div className="none">No events yet. Open a test checkout to see webhooks fire.</div></div>
-            </div>
-          </div>
-        </div>
       </div>
     </>
   );

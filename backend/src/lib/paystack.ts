@@ -120,6 +120,21 @@ export interface Verified {
   subaccount?: { subaccount_code?: string } | null;
 }
 
+/** Charge a saved card again (monthly payments). Same split as the first payment. */
+export interface ChargeAuthorizationInput {
+  /** the decrypted reusable card code: a SECRET, never logged */
+  authorization_code: string;
+  email: string;
+  /** minor units */
+  amount: bigint;
+  currency: string;
+  reference: string;
+  subaccount: string;
+  /** PennyVault's cut, minor units */
+  transaction_charge: bigint;
+  metadata: Record<string, unknown>;
+}
+
 export interface RefundInput {
   /** our reference (pv_...) of the payment to refund */
   transaction: string;
@@ -181,6 +196,25 @@ const real = {
   /** Ask Paystack what really happened to a payment. Never trust a webhook body on its own. */
   verify: async (mode: Mode, reference: string) =>
     (await request<Verified>(mode, 'GET', `/transaction/verify/${encodeURIComponent(reference)}`)).data,
+
+  /**
+   * Charge a saved card without the buyer (the monthly payment they agreed to). The answer has
+   * the same shape as verify; we still confirm through verify before trusting it.
+   */
+  chargeAuthorization: async (mode: Mode, input: ChargeAuthorizationInput) =>
+    (
+      await request<Verified>(mode, 'POST', '/transaction/charge_authorization', {
+        authorization_code: input.authorization_code,
+        email: input.email,
+        amount: input.amount.toString(),
+        currency: input.currency,
+        reference: input.reference,
+        subaccount: input.subaccount,
+        transaction_charge: Number(input.transaction_charge),
+        bearer: 'subaccount',
+        metadata: input.metadata,
+      })
+    ).data,
 
   /** Give money back to the buyer's card. The store's subaccount funds it (our merchant terms). */
   refund: async (mode: Mode, input: RefundInput) =>
@@ -277,6 +311,21 @@ const mock: typeof real = {
     }
     return JSON.parse(raw) as Verified;
   },
+  // Succeeds, unless the sandbox asked for the next charge on this plan to fail (mockFailNext).
+  chargeAuthorization: async (_mode, input) => {
+    const planId = String(input.metadata.planId ?? '');
+    const fail = planId ? Boolean(await redis.del(mockFailKey(planId))) : false;
+    logger.info({ reference: input.reference, amount: input.amount.toString(), fail }, '💳 [MOCK] Paystack saved card charged');
+    return mockPayment({
+      reference: input.reference,
+      outcome: fail ? 'failed' : 'success',
+      amount: input.amount,
+      currency: input.currency,
+      email: input.email,
+      pvFee: input.transaction_charge,
+      subaccount: input.subaccount,
+    });
+  },
   refund: async (_mode, input) => {
     logger.info({ reference: input.transaction, amount: input.amount.toString() }, '↩️ [MOCK] Paystack refund started');
     return { id: Math.floor(Math.random() * 1e9), status: 'pending', amount: Number(input.amount), currency: 'NGN' };
@@ -286,6 +335,12 @@ const mock: typeof real = {
 // ---------------------------------------------------------------- mock payments
 
 const mockKey = (reference: string) => `mockpay:${reference}`;
+const mockFailKey = (planId: string) => `mockfail:${planId}`;
+
+/** Sandbox: the next saved-card charge on this plan is declined (mock mode only). */
+export async function mockFailNext(planId: string): Promise<void> {
+  await redis.set(mockFailKey(planId), '1', 'EX', 7 * 24 * 3600);
+}
 
 export interface MockPaymentInput {
   reference: string;

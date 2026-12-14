@@ -6,6 +6,28 @@
 import { registerHandler } from './queue';
 import { processPaystackEvent } from '../services/paystack-events';
 import { sendNotification } from '../services/notifications';
+import { chargeInstallment, expireSessions, runCollections, runOverdue, runReminders, runRetries, warnExpiringCards } from '../services/collections';
 
 registerHandler('paystack.event', ({ eventId }) => processPaystackEvent(eventId));
 registerHandler('notify.send', ({ notificationId }) => sendNotification(notificationId));
+registerHandler('charge.installment', async ({ installmentId }) => {
+  await chargeInstallment(installmentId);
+});
+registerHandler('collections.daily', async () => {
+  await runCollections();
+});
+registerHandler('charges.retry', async () => {
+  await runRetries();
+});
+registerHandler('overdue.daily', async () => {
+  await runOverdue();
+});
+registerHandler('reminders.daily', async () => {
+  await runReminders();
+});
+registerHandler('sessions.expire', async () => {
+  await expireSessions();
+});
+registerHandler('cards.expiring', async () => {
+  await warnExpiringCards();
+});

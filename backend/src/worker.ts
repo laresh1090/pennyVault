@@ -1,5 +1,6 @@
 /*
- * The background worker: runs queued jobs (Paystack events, emails). Its own process:
+ * The background worker: runs queued jobs (Paystack events, emails, card charges) and the
+ * repeating collections jobs (overdue, charges, retries, reminders...). Its own process:
  *
  *   npm run worker        (production: node dist/worker.js)
  *   npm run worker:dev    (development, restarts on save)
@@ -11,7 +12,7 @@ import { config } from './config';
 import { logger } from './logger';
 import { db } from './db';
 import './jobs/handlers';
-import { closeQueues, QUEUES, startWorkers } from './jobs/queue';
+import { closeQueues, QUEUES, scheduleRepeatingJobs, startWorkers } from './jobs/queue';
 
 if (!config.REDIS_URL) {
   logger.error('REDIS_URL is empty: without Redis, jobs run inside the API and no worker is needed.');
@@ -20,6 +21,7 @@ if (!config.REDIS_URL) {
 
 const workers = startWorkers();
 logger.info(`PennyVault worker running (queues: ${QUEUES.join(', ')})`);
+scheduleRepeatingJobs().catch((err) => logger.error({ err }, '[jobs] could not schedule the repeating jobs'));
 
 async function shutdown(signal: string) {
   logger.info(`${signal} received, finishing current jobs`);

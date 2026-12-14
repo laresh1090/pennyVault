@@ -3,7 +3,7 @@ import { buildApp } from './app';
 import { logger } from './logger';
 import { db } from './db';
 import { redis } from './redis';
-import { closeQueues, startWorkers } from './jobs/queue';
+import { closeQueues, scheduleRepeatingJobs, startWorkers } from './jobs/queue';
 
 const app = buildApp();
 
@@ -22,7 +22,10 @@ server.headersTimeout = 66_000;
 
 // Development convenience: run the job worker in this process (production runs `npm run worker`).
 const workers = config.WORKER_IN_API && config.REDIS_URL ? startWorkers() : [];
-if (workers.length) logger.info('Job worker running inside the API (WORKER_IN_API=true)');
+if (workers.length) {
+  logger.info('Job worker running inside the API (WORKER_IN_API=true)');
+  scheduleRepeatingJobs().catch((err) => logger.error({ err }, '[jobs] could not schedule the repeating jobs'));
+}
 
 // Finish current requests, then close connections cleanly (hosting platforms send SIGTERM on deploy).
 async function shutdown(signal: string) {

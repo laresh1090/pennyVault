@@ -20,7 +20,8 @@ export async function signUpMerchant(over: Record<string, unknown> = {}): Promis
   const limits = await redis.keys('rl:*');
   if (limits.length) await redis.del(...limits);
   const n = ++counter;
-  const email = `owner${n}.${Date.now()}@example.com`;
+  // random part: test files run in separate processes, each counting from 1
+  const email = `owner${n}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}@example.com`;
   const agent = request.agent(app);
   const res = await agent
     .post('/v1/auth/signup')

@@ -7,6 +7,7 @@ import { rateLimit } from '../../lib/ratelimit';
 import { mockPayment, signWebhook } from '../../lib/paystack';
 import { subaccountFor } from '../../services/subaccounts';
 import { receivePaystackWebhook } from '../../services/paystack-events';
+import { termsOf } from '../../services/collections-rules';
 
 /**
  * Development only (PAYSTACK_MOCK=true; the route doesn't exist otherwise).
@@ -26,18 +27,20 @@ sandboxRouter.post('/mock-pay/:reference', async (req, res) => {
 
   const txn = await db.transaction.findUnique({
     where: { paystackRef: req.params.reference },
-    include: { customer: true, merchant: true },
+    include: { customer: true, merchant: true, plan: { select: { terms: true } } },
   });
   if (!txn) throw notFound('Payment');
   if (txn.status !== 'PENDING') throw conflict('not_pending', 'This payment is already finished.');
+  // a first payment belongs to a checkout; a monthly one (pay link) to a plan
   const session = txn.checkoutId ? await db.checkoutSession.findUnique({ where: { id: txn.checkoutId } }) : null;
-  if (!session) throw badRequest('no_checkout', 'This payment has no checkout.');
+  const currency = session?.currency ?? (txn.plan ? termsOf(txn.plan.terms).currency : null);
+  if (!currency) throw badRequest('no_checkout', 'This payment has no checkout or plan.');
 
   const verified = await mockPayment({
     reference: txn.paystackRef,
     outcome,
     amount: txn.amountKobo,
-    currency: session.currency,
+    currency,
     email: txn.customer.email,
     pvFee: txn.pvFeeKobo,
     subaccount: subaccountFor(txn.merchant, txn.mode),

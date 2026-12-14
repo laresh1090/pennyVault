@@ -17,20 +17,62 @@ import { Redis } from 'ioredis';
 import { config } from '../config';
 import { logger } from '../logger';
 
-export type JobName = 'paystack.event' | 'notify.send';
+export type JobName =
+  | 'paystack.event'
+  | 'notify.send'
+  | 'charge.installment'
+  | 'collections.daily'
+  | 'charges.retry'
+  | 'overdue.daily'
+  | 'reminders.daily'
+  | 'sessions.expire'
+  | 'cards.expiring';
+
+type Scheduled = Record<string, never>;
 
 export interface JobData {
   'paystack.event': { eventId: string };
   'notify.send': { notificationId: string };
+  'charge.installment': { installmentId: string };
+  'collections.daily': Scheduled;
+  'charges.retry': Scheduled;
+  'overdue.daily': Scheduled;
+  'reminders.daily': Scheduled;
+  'sessions.expire': Scheduled;
+  'cards.expiring': Scheduled;
 }
 
 type Handler<N extends JobName> = (data: JobData[N]) => Promise<void>;
+
+const daily: JobsOptions = { attempts: 3, backoff: { type: 'exponential', delay: 60_000 } };
 
 /** Which queue each job goes to, and how hard to retry it. */
 const ROUTES: Record<JobName, { queue: string; opts: JobsOptions }> = {
   'paystack.event': { queue: 'events', opts: { attempts: 8, backoff: { type: 'exponential', delay: 10_000 } } },
   'notify.send': { queue: 'notify', opts: { attempts: 5, backoff: { type: 'exponential', delay: 30_000 } } },
+  // A retried charge job first asks Paystack about the attempt it already made, so it never
+  // charges twice; it still gets few tries, the daily retry run picks up anything left.
+  'charge.installment': { queue: 'charges', opts: { attempts: 3, backoff: { type: 'exponential', delay: 60_000 } } },
+  'collections.daily': { queue: 'scheduled', opts: daily },
+  'charges.retry': { queue: 'scheduled', opts: daily },
+  'overdue.daily': { queue: 'scheduled', opts: daily },
+  'reminders.daily': { queue: 'scheduled', opts: daily },
+  'sessions.expire': { queue: 'scheduled', opts: daily },
+  'cards.expiring': { queue: 'scheduled', opts: daily },
 };
+
+/**
+ * When the repeating jobs run, Africa/Lagos time (cron: minute hour day month weekday). Order
+ * matters: overdue first (00:30), then charges (07:00), retries (07:30), reminders (09:00).
+ */
+export const SCHEDULES: { name: JobName; cron: string }[] = [
+  { name: 'overdue.daily', cron: '30 0 * * *' },
+  { name: 'collections.daily', cron: '0 7 * * *' },
+  { name: 'charges.retry', cron: '30 7 * * *' },
+  { name: 'reminders.daily', cron: '0 9 * * *' },
+  { name: 'sessions.expire', cron: '5 * * * *' },
+  { name: 'cards.expiring', cron: '0 10 1 * *' },
+];
 
 export const QUEUES = [...new Set(Object.values(ROUTES).map((r) => r.queue))];
 
@@ -106,6 +148,24 @@ export function startWorkers(): Worker[] {
     w.on('error', (err) => logger.error({ err: err.message, queue }, '[jobs] worker error'));
     return w;
   });
+}
+
+/**
+ * Register the repeating jobs with BullMQ. Safe to call from every worker on every start:
+ * a scheduler with the same id is updated, never added twice, so each job runs once per slot
+ * however many workers there are.
+ */
+export async function scheduleRepeatingJobs(): Promise<void> {
+  if (!queueEnabled()) throw new Error('REDIS_URL is empty: there is no queue to schedule on');
+  for (const s of SCHEDULES) {
+    const route = ROUTES[s.name];
+    await queueFor(route.queue).upsertJobScheduler(
+      s.name,
+      { pattern: s.cron, tz: 'Africa/Lagos' },
+      { name: s.name, data: {}, opts: { ...route.opts, removeOnComplete: { age: 7 * 24 * 3600 }, removeOnFail: { age: 30 * 24 * 3600 } } },
+    );
+  }
+  logger.info(`[jobs] ${SCHEDULES.length} repeating jobs scheduled (Africa/Lagos)`);
 }
 
 export async function closeQueues(): Promise<void> {

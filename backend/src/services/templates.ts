@@ -1,5 +1,5 @@
 // Every email PennyVault sends. Values are always HTML-escaped. Missing optional lines
-// (undefined) are left out. Automatic reminders and failed-payment emails come with collections (M7).
+// (undefined) are left out. Every customer email about money has a "Pay" button (a pay link).
 
 export type TemplateData = Record<string, string>;
 export interface Rendered {
@@ -102,7 +102,7 @@ export const templates = {
       BUYER_FOOTER,
     ),
 
-  // Sent when the store presses "Send reminder" on a plan (automatic reminders come with M7).
+  // Before a due date (automatic, or the store's "Send reminder"), and on the day when there's no autopay.
   customer_payment_reminder: (d: TemplateData) =>
     email(
       `Reminder: ${d.amount} due ${d.when} for ${d.item}`,
@@ -116,7 +116,62 @@ export const templates = {
         `Left to pay on this plan: ${d.remaining}.`,
         `Questions? Contact ${d.store} at ${d.contact}.`,
       ],
+      d.link && !d.card ? { label: `Pay ${d.amount}`, url: d.link } : undefined,
+      BUYER_FOOTER,
+    ),
+
+  customer_payment_overdue: (d: TemplateData) =>
+    email(
+      `Overdue: ${d.amount} for ${d.item}`,
+      [
+        `Hi ${d.name},`,
+        `Payment ${d.sequence} of ${d.tenure} for ${d.item} (${d.amount}) was due on ${d.date}, ${d.days} ago, and hasn't been paid yet.`,
+        d.lateFee ? `${d.store} adds a late fee of ${d.lateFee}, included in the amount above.` : undefined,
+        'Please pay as soon as you can using the button below.',
+        `Left to pay on this plan: ${d.remaining}.`,
+        `Having trouble paying? Talk to ${d.store} at ${d.contact}.`,
+      ],
+      { label: `Pay ${d.amount}`, url: d.link },
+      BUYER_FOOTER,
+    ),
+
+  customer_charge_failed: (d: TemplateData) =>
+    email(
+      `Your payment of ${d.amount} didn't go through`,
+      [
+        `Hi ${d.name},`,
+        `We tried to charge your ${d.card} ${d.amount} for payment ${d.sequence} of ${d.tenure} (${d.item}, ${d.store}), but it didn't go through: ${d.reason}.`,
+        d.retry ? `We will try the card again on ${d.retry}. You can also pay now with any card.` : 'Please pay now with any card.',
+        `Questions? Contact ${d.store} at ${d.contact}.`,
+      ],
+      { label: `Pay ${d.amount}`, url: d.link },
+      BUYER_FOOTER,
+    ),
+
+  customer_plan_completed: (d: TemplateData) =>
+    email(
+      `Paid in full: ${d.item}`,
+      [
+        `Hi ${d.name},`,
+        `You have made every payment on your plan for ${d.item} with ${d.store} (${d.total} in total). Thank you!`,
+        'Your card will not be charged again for this plan.',
+        d.release,
+        `Questions? Contact ${d.store} at ${d.contact}.`,
+      ],
       undefined,
+      BUYER_FOOTER,
+    ),
+
+  customer_card_expiring: (d: TemplateData) =>
+    email(
+      `Your card for ${d.item} expires before your plan ends`,
+      [
+        `Hi ${d.name},`,
+        `Your ${d.card} expires at the end of ${d.expiry}, but your plan with ${d.store} for ${d.item} runs until ${d.last}.`,
+        'Payments after the card expires will fail. When that happens you can pay with a new card using the button below.',
+        `Questions? Contact ${d.store} at ${d.contact}.`,
+      ],
+      { label: 'Pay with another card', url: d.link },
       BUYER_FOOTER,
     ),
 
@@ -147,6 +202,54 @@ export const templates = {
         d.test ? 'This is a test-mode plan: no real money moved.' : undefined,
       ],
       { label: 'View plans', url: d.link },
+    ),
+
+  merchant_plan_overdue: (d: TemplateData) =>
+    email(
+      `${d.test ? '[TEST] ' : ''}Payment overdue: ${d.customer}, ${d.item}`,
+      [
+        `Hi ${d.store},`,
+        `${d.customer} (${d.customerEmail}) has not paid payment ${d.sequence} of ${d.tenure} (${d.amount}) for ${d.item}, due on ${d.date}.`,
+        `We keep reminding them and trying their card. If it is still unpaid ${d.grace} days after the due date, the plan is marked defaulted and we tell you.`,
+        d.test ? 'This is a test-mode plan: no real money moved.' : undefined,
+      ],
+      { label: 'Open the plan', url: d.link },
+    ),
+
+  merchant_plan_defaulted: (d: TemplateData) =>
+    email(
+      `${d.test ? '[TEST] ' : ''}Plan defaulted: ${d.customer}, ${d.item}`,
+      [
+        `Hi ${d.store},`,
+        `${d.customer} (${d.customerEmail}) is ${d.days} days late on their plan for ${d.item}, past your ${d.grace}-day grace period. Still unpaid: ${d.owed}.`,
+        'We keep reminding them, and the plan goes back to active if they catch up. You can contact them, or cancel the plan from your dashboard.',
+        d.test ? 'This is a test-mode plan: no real money moved.' : undefined,
+      ],
+      { label: 'Open the plan', url: d.link },
+    ),
+
+  merchant_plan_completed: (d: TemplateData) =>
+    email(
+      `${d.test ? '[TEST] ' : ''}Paid in full: ${d.customer}, ${d.item}`,
+      [
+        `Hi ${d.store},`,
+        `${d.customer} made every payment on their plan for ${d.item} (${d.total}).`,
+        d.release,
+        d.test ? 'This is a test-mode plan: no real money moved.' : undefined,
+      ],
+      { label: 'Open the plan', url: d.link },
+    ),
+
+  merchant_refund_failed: (d: TemplateData) =>
+    email(
+      `${d.test ? '[TEST] ' : ''}A refund of ${d.amount} failed`,
+      [
+        `Hi ${d.store},`,
+        `Paystack could not complete the refund of ${d.amount} to ${d.customer} (payment ${d.reference}).`,
+        'The money was not sent back, so the payment shows as not refunded again in your dashboard. Please contact the customer, then refund them another way or try again.',
+        d.test ? 'This is a test-mode plan: no real money moved.' : undefined,
+      ],
+      { label: 'Open the plan', url: d.link },
     ),
 };
 

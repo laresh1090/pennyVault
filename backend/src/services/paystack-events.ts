@@ -5,8 +5,12 @@
  * unique dedupeKey, so Paystack's retries are ignored), queue it, answer 200. Paystack retries if
  * we are slow, so no real work happens here.
  *
- * Processing: charge.success → confirmPayment (which asks Paystack again before trusting anything).
- * Other events are stored and marked processed; refunds and failed charges come with M6/M7.
+ * Processing (the worker):
+ *   charge.success / charge.failed → confirmPayment, which asks Paystack again (verify) before
+ *     trusting anything: first payments make the plan, monthly ones mark the installment paid,
+ *     a failed automatic charge schedules its retry.
+ *   refund.processed / refund.failed → settleRefund (a failed refund is undone and the store told).
+ * Other events are stored and marked processed.
  */
 
 import type { Mode } from '@prisma/client';
@@ -15,6 +19,7 @@ import { logger } from '../logger';
 import { validWebhookSignature } from '../lib/paystack';
 import { enqueue } from '../jobs/queue';
 import { confirmPayment, withoutSecrets } from './payments';
+import { settleRefund } from './plan-actions';
 
 export type ReceiveResult = 'queued' | 'duplicate' | 'bad_signature' | 'bad_payload';
 
@@ -57,13 +62,20 @@ export async function processPaystackEvent(eventId: string): Promise<void> {
   if (!ev || ev.processedAt) return;
   try {
     const payload = ev.payload as unknown as PaystackEvent;
-    if (ev.event === 'charge.success') {
+    if (ev.event === 'charge.success' || ev.event === 'charge.failed') {
       const reference = String(payload.data?.reference ?? '');
       if (reference.startsWith('pv_')) {
         const r = await confirmPayment(ev.mode, reference);
-        // Paystack said success but verify doesn't agree yet: try again later.
-        if (r.outcome === 'pending') throw new Error('Paystack does not show this payment as successful yet');
-        logger.info({ reference, outcome: r.outcome }, 'paystack charge.success handled');
+        // Paystack sent the event but verify doesn't agree yet: try again later.
+        if (r.outcome === 'pending') throw new Error(`Paystack does not show this payment as ${ev.event === 'charge.success' ? 'successful' : 'failed'} yet`);
+        logger.info({ reference, outcome: r.outcome }, `paystack ${ev.event} handled`);
+      }
+    } else if (ev.event === 'refund.processed' || ev.event === 'refund.failed') {
+      const d = payload.data as { id?: unknown; transaction_reference?: unknown; transaction?: { reference?: unknown } };
+      const reference = String(d.transaction_reference ?? d.transaction?.reference ?? '');
+      if (reference.startsWith('pv_') && d.id != null) {
+        const r = await settleRefund(ev.mode, { reference, refundId: String(d.id), outcome: ev.event === 'refund.processed' ? 'processed' : 'failed' });
+        logger.info({ reference, outcome: r }, `paystack ${ev.event} handled`);
       }
     }
     await db.webhookEventIn.update({ where: { id: ev.id }, data: { processedAt: new Date(), error: null } });

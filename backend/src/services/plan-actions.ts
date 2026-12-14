@@ -15,12 +15,13 @@ import { redis } from '../redis';
 import { audit } from '../lib/audit';
 import { AppError, badRequest, conflict, notFound } from '../lib/errors';
 import { formatDay, today } from '../lib/dates';
-import { formatLongDate, formatMoney } from '../lib/format';
+import { formatMoney } from '../lib/format';
 import { paystack } from '../lib/paystack';
-import { quoteFromJson } from './quote';
 import { isInstallmentUnpaid, isPlanOpen, nextInstallmentStatus, nextPlanStatus, type InstallmentStatus } from './plan-state';
 import { notify } from './notifications';
 import { refundableOf, type Scope } from './merchant-data';
+import { termsOf } from './collections-rules';
+import { loadFullPlan, reminderData, sendRefundFailed } from './plan-emails';
 
 export interface Actor {
   userId: string;
@@ -59,6 +60,11 @@ export function allocateRefund(
   return out;
 }
 
+/** Ledger lines that undo a refund Paystack could not complete (the opposite of refundLedger). */
+export function refundReversalLedger(amountKobo: bigint): { account: 'MERCHANT_SETTLEMENT' | 'REFUND'; amountKobo: bigint }[] {
+  return refundLedger(amountKobo).map((l) => ({ ...l, amountKobo: -l.amountKobo }));
+}
+
 /** Ledger lines for a refund the store pays for. They add up to 0. */
 export function refundLedger(amountKobo: bigint): { account: 'MERCHANT_SETTLEMENT' | 'REFUND'; amountKobo: bigint }[] {
   return [
@@ -80,12 +86,6 @@ async function loadPlan(s: Scope, id: string) {
 
 const lockPlan = (tx: Tx, id: string) => tx.$queryRaw`SELECT id FROM "Plan" WHERE id = ${id} FOR UPDATE`;
 
-function cardLabel(a: { cardType: string | null; last4: string } | null): string {
-  if (!a) return '';
-  const t = a.cardType?.trim();
-  return `${t ? `${t[0].toUpperCase()}${t.slice(1)} ` : ''}card ending ${a.last4}`;
-}
-
 // ---------------------------------------------------------------- remind
 
 /** Email the customer about their next unpaid payment. At most once a day per payment. */
@@ -100,14 +100,6 @@ export async function remindPlan(s: Scope, id: string, actor: Actor) {
     throw conflict('already_reminded', 'A reminder for this payment was already sent today. Try again tomorrow.');
   }
 
-  const q = quoteFromJson((p.terms as { quote?: unknown }).quote);
-  const currency = q.currency;
-  const m = (k: bigint) => formatMoney(k, currency);
-  const charge = (seq: number, late: bigint) => (q.schedule.find((l) => l.sequence === seq)?.chargeKobo ?? 0n) + late;
-  const remaining = p.installments.filter((i) => isInstallmentUnpaid(i.status)).reduce((n, i) => n + charge(i.sequence, i.lateFeeKobo), 0n);
-  const due = formatDay(next.dueDate);
-  const overdue = next.status === 'OVERDUE' || next.status === 'FAILED' || next.dueDate < today();
-
   await notify({
     mode: p.mode,
     channel: 'EMAIL',
@@ -115,20 +107,7 @@ export async function remindPlan(s: Scope, id: string, actor: Actor) {
     template: 'customer_payment_reminder',
     dedupeKey,
     planId: p.id,
-    data: {
-      name: p.customer.firstName,
-      store: p.merchant.businessName,
-      item: p.itemName,
-      amount: m(charge(next.sequence, next.lateFeeKobo)),
-      sequence: String(next.sequence),
-      tenure: String(p.tenure),
-      date: formatLongDate(due),
-      when: overdue ? 'now' : `on ${formatLongDate(due)}`,
-      overdue: overdue ? 'yes' : '',
-      card: p.autopay ? cardLabel(p.authorization) : '',
-      remaining: m(remaining),
-      contact: p.merchant.supportEmail ?? p.merchant.email,
-    },
+    data: reminderData(p, next, termsOf(p.terms)),
   });
   await audit({ actorType: 'MERCHANT_USER', actorId: actor.userId, merchantId: s.merchantId, action: 'plan.reminded', targetType: 'plan', targetId: p.id, after: { installment: next.sequence }, ip: actor.ip });
   return { sentTo: p.customer.email, sequence: next.sequence };
@@ -298,3 +277,62 @@ export async function cancelPlan(s: Scope, id: string, input: { refundKobo: bigi
   }
 }
 
+
+// ---------------------------------------------------------------- refund outcome (webhooks)
+
+/**
+ * Paystack finished a refund we started (refund.processed), or gave up on it (refund.failed).
+ * We recorded the refund when Paystack ACCEPTED it; a failure undoes that: the payment's refunded
+ * amount and status go back, the ledger gets the opposite lines, and the store is told.
+ * Safe to receive twice: the refund's entry in Transaction.meta.refunds remembers its outcome.
+ */
+export async function settleRefund(
+  mode: Mode,
+  input: { reference: string; refundId: string; outcome: 'processed' | 'failed' },
+): Promise<'updated' | 'ignored'> {
+  const txn = await db.transaction.findUnique({ where: { paystackRef: input.reference } });
+  if (!txn || txn.mode !== mode) return 'ignored';
+
+  type Entry = { paystackId: number | string; status: string; amountKobo: string; at: string; settledAt?: string };
+  const done = await db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM "Transaction" WHERE id = ${txn.id} FOR UPDATE`;
+    const fresh = await tx.transaction.findUniqueOrThrow({ where: { id: txn.id } });
+    const meta = (fresh.meta ?? {}) as { refunds?: Entry[] };
+    const refunds = [...(meta.refunds ?? [])];
+    const i = refunds.findIndex((r) => String(r.paystackId) === input.refundId);
+    if (i < 0 || refunds[i].status === 'processed' || refunds[i].status === 'failed') return null;
+    refunds[i] = { ...refunds[i], status: input.outcome, settledAt: new Date().toISOString() };
+    const amount = BigInt(refunds[i].amountKobo);
+    if (input.outcome === 'processed') {
+      await tx.transaction.update({ where: { id: txn.id }, data: { meta: toJson({ ...meta, refunds }) } });
+      return { amount, failed: false };
+    }
+    const refunded = fresh.refundedKobo > amount ? fresh.refundedKobo - amount : 0n;
+    await tx.transaction.update({
+      where: { id: txn.id },
+      data: { refundedKobo: refunded, status: refunded === 0n ? 'SUCCESS' : 'PARTIALLY_REFUNDED', meta: toJson({ ...meta, refunds }) },
+    });
+    await tx.ledgerEntry.createMany({ data: refundReversalLedger(amount).map((l) => ({ mode, transactionId: txn.id, ...l })) });
+    return { amount, failed: true };
+  });
+  if (!done) return 'ignored';
+  if (!done.failed) return 'updated';
+
+  const plan = txn.planId ? await db.plan.findUnique({ where: { id: txn.planId }, include: { merchant: true } }) : null;
+  const currency = plan?.merchant.currency ?? 'NGN';
+  logger.error({ reference: txn.paystackRef, refundId: input.refundId }, 'refund failed at Paystack');
+  await audit({
+    actorType: 'SYSTEM',
+    merchantId: txn.merchantId,
+    action: 'refund.failed',
+    targetType: 'transaction',
+    targetId: txn.id,
+    after: { refundId: input.refundId, amountKobo: done.amount.toString(), reason: `The refund of ${formatMoney(done.amount, currency)} failed at Paystack. Nothing was sent back.` },
+  });
+  if (txn.planId) {
+    await sendRefundFailed(await loadFullPlan(txn.planId), txn, done.amount, input.refundId).catch((err) =>
+      logger.error({ err, reference: txn.paystackRef }, 'refund failed email could not be queued'),
+    );
+  }
+  return 'updated';
+}

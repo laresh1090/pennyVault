@@ -8,12 +8,14 @@ import { rateLimit } from '../../lib/ratelimit';
 import { minorUnits } from '../../lib/validate';
 import { resolveForDashboard } from '../../services/widget-resolve';
 import { recentActivity } from '../../services/merchant-data';
+import { simulate, SIM_ACTIONS } from '../../services/sandbox-sim';
 
 /**
  * The dashboard's Sandbox page (TEST mode only).
  *
  *   POST /v1/merchant/sandbox/checkout   { productId } or { name, priceKobo } → a test checkout to open
  *   GET  /v1/merchant/sandbox/events     what happened in test mode: payments, plans, emails
+ *   POST /v1/merchant/sandbox/simulate   { planId, action } move a test plan through time (sandbox-sim.ts)
  */
 export const merchantSandboxRouter = Router();
 const r = merchantSandboxRouter;
@@ -52,6 +54,15 @@ r.post('/sandbox/checkout', can('read'), async (req, res) => {
     },
   });
   res.status(201).json({ sessionId: session.id, checkoutUrl: `${config.CHECKOUT_URL}/checkout/${session.id}`, expiresAt: session.expiresAt });
+});
+
+const simBody = z.object({ planId: z.string().trim().min(1).max(64), action: z.enum(SIM_ACTIONS) });
+
+r.post('/sandbox/simulate', can('plans_write'), async (req, res) => {
+  const { merchant } = merchantCtx(req);
+  await rateLimit(`sandbox-simulate:${merchant.id}`, 30, 60);
+  const body = simBody.parse(req.body);
+  res.json(await simulate(scope(req), body.planId, body.action));
 });
 
 r.get('/sandbox/events', can('read'), async (req, res) => {

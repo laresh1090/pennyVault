@@ -15,19 +15,29 @@
  *   6. after it commits: emails to the buyer (plan + receipt) and the store (new plan)
  */
 
-import type { Mode, ReleasePolicy, Transaction } from '@prisma/client';
+import type { Mode, Transaction } from '@prisma/client';
 import { db, toJson, type Tx } from '../db';
 import { config } from '../config';
 import { logger } from '../logger';
 import { audit } from '../lib/audit';
 import { encrypt } from '../lib/crypto';
-import { parseDay } from '../lib/dates';
+import { parseDay, today } from '../lib/dates';
 import { formatLongDate, formatMoney } from '../lib/format';
 import { paystack, type Verified } from '../lib/paystack';
 import { quoteFromJson, quoteToJson, type Quote } from './quote';
-import { nextInstallmentStatus, settlePlanStatus } from './plan-state';
+import {
+  canInstallment,
+  isInstallmentUnpaid,
+  isPlanOpen,
+  nextInstallmentStatus,
+  settlePlanStatus,
+  type InstallmentStatus,
+  type PlanStatus,
+} from './plan-state';
 import { subaccountFor } from './subaccounts';
 import { notify } from './notifications';
+import { nextRetryAt, termsOf } from './collections-rules';
+import { cardLabel, loadFullPlan, RELEASE_BUYER, RELEASE_STORE, sendChargeFailed, sendInstallmentReceipt, sendPlanCompleted } from './plan-emails';
 
 // ---------------------------------------------------------------- pure helpers
 
@@ -106,18 +116,22 @@ export async function confirmPayment(mode: Mode, reference: string): Promise<Con
   if (v.status !== 'success') {
     if (v.status === 'failed' && txn.status === 'PENDING') {
       const reason = v.gateway_response || 'The payment was declined';
-      await db.transaction.update({ where: { id: txn.id }, data: { status: 'FAILED', failureReason: reason, raw: toJson(withoutSecrets(v)) } });
+      const marked = await db.transaction.updateMany({ where: { id: txn.id, status: 'PENDING' }, data: { status: 'FAILED', failureReason: reason, raw: toJson(withoutSecrets(v)) } });
+      // An automatic monthly charge failed: schedule the retry and tell the buyer (once).
+      if (marked.count && txn.kind === 'INSTALLMENT' && isAutoCharge(txn)) await installmentChargeFailed(txn.id);
       return { outcome: 'failed', reason };
     }
     return { outcome: 'pending' };
   }
 
-  if (txn.kind !== 'FIRST_INSTALLMENT') {
-    // Monthly charges and payoffs arrive with collections (M7). Never drop money silently.
-    return flag(txn, v, `A ${txn.kind} payment can't be processed yet`);
-  }
-  return completeFirstInstallment(txn, v);
+  if (txn.kind === 'FIRST_INSTALLMENT') return completeFirstInstallment(txn, v);
+  if (txn.kind === 'INSTALLMENT') return completeInstallment(txn, v);
+  // Payoffs and card checks come with the customer portal (M8). Never drop money silently.
+  return flag(txn, v, `A ${txn.kind} payment can't be processed yet`);
 }
+
+/** Was this payment our automatic charge of the saved card (not the buyer paying through a link)? */
+export const isAutoCharge = (txn: Pick<Transaction, 'meta'>) => Boolean((txn.meta as { auto?: boolean } | null)?.auto);
 
 async function flag(txn: Transaction, v: Verified, reason: string): Promise<ConfirmOutcome> {
   await db.transaction.update({ where: { id: txn.id }, data: { needsReview: true, reviewNote: reason.slice(0, 500), raw: toJson(withoutSecrets(v)) } });
@@ -258,18 +272,142 @@ async function completeFirstInstallment(txn: Transaction, v: Verified): Promise<
   return { outcome: 'completed', planId: result.planId };
 }
 
-// ---------------------------------------------------------------- emails after a new plan
+// ---------------------------------------------------------------- monthly payments
 
-const RELEASE_BUYER: Record<ReleasePolicy, (store: string) => string> = {
-  ON_FIRST_PAYMENT: (s) => `${s} will give you the item now that your first payment is in.`,
-  ON_FULL_PAYMENT: (s) => `${s} keeps the item for you and gives it to you after your last payment.`,
-  MERCHANT_DECIDES: (s) => `${s} will tell you when you can collect the item.`,
-};
-const RELEASE_STORE: Record<ReleasePolicy, string> = {
-  ON_FIRST_PAYMENT: 'Your rules: the buyer gets the item after this first payment.',
-  ON_FULL_PAYMENT: 'Your rules: keep the item until the last payment is in.',
-  MERCHANT_DECIDES: 'Your rules: you decide when the buyer collects the item. Let them know.',
-};
+const lockPlan = (tx: Tx, id: string) => tx.$queryRaw`SELECT id FROM "Plan" WHERE id = ${id} FOR UPDATE`;
+
+/**
+ * A monthly payment succeeded (our automatic charge, or the buyer through a pay link). Marks the
+ * installment PAID, moves the plan on (ACTIVE again if it was late, COMPLETED after the last one),
+ * and sends the receipt. If the installment was already paid, or the plan cancelled, the money is
+ * still recorded but flagged: it needs a refund.
+ */
+async function completeInstallment(txn: Transaction, v: Verified): Promise<ConfirmOutcome> {
+  if (!txn.planId || !txn.installmentId) return flag(txn, v, 'Installment payment without a plan');
+  const plan = await db.plan.findUnique({ where: { id: txn.planId }, include: { merchant: true } });
+  if (!plan) return flag(txn, v, 'Installment payment for a missing plan');
+  const t = termsOf(plan.terms);
+
+  const problems = paymentProblems(v, { amountKobo: txn.amountKobo, currency: t.currency, subaccount: subaccountFor(plan.merchant, txn.mode) });
+  if (problems.length) return flag(txn, v, `Payment doesn't match: ${problems.join('; ')}`);
+
+  const split = splitOf(v, txn.pvFeeKobo);
+  const paidAt = v.paid_at ? new Date(v.paid_at) : new Date();
+  const paidFields = {
+    status: 'SUCCESS' as const,
+    paidAt,
+    channel: v.channel,
+    paystackFeeKobo: split.paystackFeeKobo,
+    pvFeeKobo: split.pvFeeKobo,
+    merchantNetKobo: split.merchantNetKobo,
+    failureReason: null,
+    raw: toJson(withoutSecrets(v)),
+  };
+  const ledger = ledgerLines(split).map((l) => ({ mode: txn.mode, transactionId: txn.id, account: l.account, amountKobo: l.amountKobo }));
+
+  const result = await db.$transaction(async (tx) => {
+    await lockPlan(tx, plan.id);
+    await lock(tx, 'Transaction', txn.id);
+    const fresh = await tx.transaction.findUniqueOrThrow({ where: { id: txn.id } });
+    if (fresh.status === 'SUCCESS') return { kind: 'already' as const };
+    const p = await tx.plan.findUniqueOrThrow({ where: { id: plan.id }, include: { installments: true } });
+    const inst = p.installments.find((i) => i.id === txn.installmentId)!;
+
+    if (!isPlanOpen(p.status) || !isInstallmentUnpaid(inst.status)) {
+      const reason = isPlanOpen(p.status)
+        ? `Installment ${inst.sequence} was already paid by another payment. Refund this one.`
+        : `The plan was ${p.status.toLowerCase().replace('_', ' ')} when this payment came in. Refund it.`;
+      await tx.transaction.update({ where: { id: txn.id }, data: { ...paidFields, needsReview: true, reviewNote: reason } });
+      await tx.ledgerEntry.createMany({ data: ledger });
+      return { kind: 'review' as const, reason };
+    }
+
+    await tx.transaction.update({ where: { id: txn.id }, data: paidFields });
+    await tx.ledgerEntry.createMany({ data: ledger });
+    await tx.installment.update({
+      where: { id: inst.id },
+      data: { status: nextInstallmentStatus(inst.status as InstallmentStatus, 'PAID'), paidAt, nextAttemptAt: null },
+    });
+    const statuses = p.installments.map((i) => (i.id === inst.id ? 'PAID' : i.status) as InstallmentStatus);
+    const status = settlePlanStatus(p.status as PlanStatus, statuses);
+    const nextDue = p.installments
+      .filter((i) => i.id !== inst.id && isInstallmentUnpaid(i.status))
+      .map((i) => i.dueDate)
+      .sort((a, b) => a.getTime() - b.getTime())[0];
+    await tx.plan.update({
+      where: { id: p.id },
+      data: {
+        status,
+        amountPaidKobo: { increment: inst.amountKobo },
+        nextDueDate: nextDue ?? null,
+        completedAt: status === 'COMPLETED' ? paidAt : null,
+      },
+    });
+    return { kind: 'paid' as const, before: p.status, status, installmentId: inst.id };
+  });
+
+  if (result.kind === 'already') return { outcome: 'already', planId: txn.planId };
+  if (result.kind === 'review') {
+    logger.error({ reference: txn.paystackRef, reason: result.reason }, 'payment flagged for review');
+    await audit({ actorType: 'SYSTEM', merchantId: txn.merchantId, action: 'payment.flagged', targetType: 'transaction', targetId: txn.id, after: { reason: result.reason } });
+    return { outcome: 'review', reason: result.reason, planId: txn.planId };
+  }
+
+  logger.info({ planId: plan.id, reference: txn.paystackRef, status: result.status }, '✅ installment paid');
+  if (result.status !== result.before) {
+    await audit({
+      actorType: 'SYSTEM',
+      merchantId: plan.merchantId,
+      action: result.status === 'COMPLETED' ? 'plan.completed' : 'plan.caught_up',
+      targetType: 'plan',
+      targetId: plan.id,
+      before: { status: result.before },
+      after: { status: result.status, reference: txn.paystackRef },
+    });
+  }
+  try {
+    const full = await loadFullPlan(plan.id);
+    const inst = full.installments.find((i) => i.id === result.installmentId)!;
+    const paidCard = v.authorization?.last4 ? cardLabel({ cardType: v.authorization.card_type ?? null, last4: v.authorization.last4 }) : '';
+    await sendInstallmentReceipt(full, inst, { ...txn, paidAt }, paidCard);
+    if (result.status === 'COMPLETED') await sendPlanCompleted(full);
+  } catch (err) {
+    logger.error({ err, planId: plan.id }, 'payment emails could not be queued');
+  }
+  return { outcome: 'completed', planId: plan.id };
+}
+
+/**
+ * Our automatic charge of the saved card failed: the installment becomes FAILED (or stays
+ * OVERDUE), the next try is set from the store's retry days, and the buyer gets a "Pay now" email.
+ */
+export async function installmentChargeFailed(txnId: string): Promise<void> {
+  const txn = await db.transaction.findUniqueOrThrow({ where: { id: txnId } });
+  if (!txn.planId || !txn.installmentId) return;
+  const planId = txn.planId;
+  const changed = await db.$transaction(async (tx) => {
+    await lockPlan(tx, planId);
+    const p = await tx.plan.findUniqueOrThrow({ where: { id: planId } });
+    const inst = await tx.installment.findUniqueOrThrow({ where: { id: txn.installmentId! } });
+    if (!isPlanOpen(p.status) || !isInstallmentUnpaid(inst.status)) return null;
+    // An early charge (before the due date) that fails changes nothing: the due date still comes.
+    const retryAt = inst.status === 'UPCOMING' ? null : nextRetryAt(inst.dueDate, termsOf(p.terms).retryDays, today());
+    const status = canInstallment(inst.status as InstallmentStatus, 'CHARGE_FAILED') ? nextInstallmentStatus(inst.status as InstallmentStatus, 'CHARGE_FAILED') : inst.status;
+    await tx.installment.update({ where: { id: inst.id }, data: { status, nextAttemptAt: retryAt } });
+    return { retryAt };
+  });
+  if (!changed) return;
+  logger.warn({ planId, reference: txn.paystackRef, retryAt: changed.retryAt }, 'automatic charge failed');
+  try {
+    const full = await loadFullPlan(planId);
+    const inst = full.installments.find((i) => i.id === txn.installmentId)!;
+    await sendChargeFailed(full, inst, txn, changed.retryAt);
+  } catch (err) {
+    logger.error({ err, planId }, 'charge failed email could not be queued');
+  }
+}
+
+// ---------------------------------------------------------------- emails after a new plan
 
 async function sendPlanEmails(created: Created, q: Quote, txn: Transaction, v: Verified): Promise<void> {
   const plan = await db.plan.findUniqueOrThrow({ where: { id: created.planId }, include: { customer: true, merchant: true } });

@@ -116,7 +116,7 @@ interface PlanDetail {
   };
   customer: { id: string; name: string; email: string; phone: string | null; verified: boolean };
   card: { brand: string | null; last4: string; expMonth: string; expYear: string; bank: string | null; active: boolean } | null;
-  installments: { id: string; sequence: number; dueDate: string; amountKobo: Minor; chargeKobo: Minor; lateFeeKobo: Minor; status: InstallmentStatus; paidAt: string | null }[];
+  installments: { id: string; sequence: number; dueDate: string; amountKobo: Minor; chargeKobo: Minor; lateFeeKobo: Minor; status: InstallmentStatus; paidAt: string | null; attempts: number; nextAttemptAt: string | null }[];
   payments: Payment[];
   refundableKobo: Minor;
   activity: Activity[];
@@ -426,10 +426,53 @@ const SCHEDULE_STATE: Record<InstallmentStatus, string> = {
   WAIVED: "Waived",
   UPCOMING: "Upcoming",
   DUE: "Due today",
-  FAILED: "Charge failed, will retry",
+  FAILED: "Charge failed",
   OVERDUE: "Overdue",
   CANCELLED: "Cancelled",
 };
+
+const SIM_BUTTONS: { action: string; label: string; icon: string; hint: string; autopay?: boolean }[] = [
+  { action: "jump", label: "Jump to next payment date", icon: "fa-forward", hint: "Moves this plan's dates so the next payment is due today, then runs the day's jobs: charge, retries, reminders." },
+  { action: "pay_next", label: "Charge next payment now", icon: "fa-credit-card", hint: "Charges the saved card for the next payment, as if the buyer paid early.", autopay: true },
+  { action: "fail_next", label: "Decline next charge", icon: "fa-ban", hint: "The next charge of the saved card fails, so you see the retry and the email the buyer gets.", autopay: true },
+  { action: "mark_overdue", label: "Make next payment overdue", icon: "fa-clock", hint: "Moves the dates so the next payment was due yesterday, then runs the overdue job." },
+];
+
+/** Sandbox only: move a test plan through time to see charges, failures, reminders and overdue. */
+function PlanSimulator({ planId, autopay, onDone }: { planId: string; autopay: boolean; onDone: () => void }) {
+  const { toast } = useDashboard();
+  const [busy, setBusy] = useState<string | null>(null);
+  const go = async (action: string) => {
+    setBusy(action);
+    try {
+      const r = await api<{ message: string }>("/v1/merchant/sandbox/simulate", { body: { planId, action } });
+      toast(r.message);
+      onDone();
+    } catch (e) {
+      void showError((e as ApiError).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <div className="d-card mb-3 d-sim">
+      <div className="d-card-head">
+        <h4><i className="fa-regular fa-flask me-2"></i>Sandbox: move this plan through time</h4>
+        <Link href="/dashboard/sandbox" className="d-link fs-13">Event log</Link>
+      </div>
+      <div className="d-card-body">
+        <div className="d-sim-grid">
+          {SIM_BUTTONS.filter((b) => autopay || !b.autopay).map((b) => (
+            <button key={b.action} type="button" className="d-btn" title={b.hint} disabled={busy !== null} onClick={() => void go(b.action)}>
+              <i className={`fa-regular ${busy === b.action ? "fa-spinner fa-spin" : b.icon}`}></i> {b.label}
+            </button>
+          ))}
+        </div>
+        <p className="fs-13 mb-0 mt-2">Test plans only. Emails go to the test inbox (your API terminal) and show in the event log.</p>
+      </div>
+    </div>
+  );
+}
 
 export function PlanDetailView({ id }: { id: string }) {
   const { me, money, toast, refreshBadges } = useDashboard();
@@ -582,6 +625,7 @@ export function PlanDetailView({ id }: { id: string }) {
                             ? `${SCHEDULE_STATE[i.status]} ${dateText(i.paidAt)}`
                             : `${i === nextUnpaid && open && i.status === "UPCOMING" ? "Next payment" : SCHEDULE_STATE[i.status]} · due ${dateText(i.dueDate)}`}
                           {big(i.lateFeeKobo) > BigInt(0) && ` · late fee ${money(i.lateFeeKobo)}`}
+                          {open && (i.status === "FAILED" || i.status === "OVERDUE") && (i.nextAttemptAt ? ` · card tried again ${dateText(i.nextAttemptAt)}` : plan.autopay && i.attempts > 0 ? " · no more automatic tries" : "")}
                         </span>
                       </div>
                       <span className="d-tl-amt">{money(i.amountKobo)}</span>
@@ -591,6 +635,8 @@ export function PlanDetailView({ id }: { id: string }) {
               </ul>
             </div>
           </div>
+
+          {plan.mode === "TEST" && open && canWrite && <PlanSimulator planId={plan.id} autopay={plan.autopay} onDone={() => { reload(); refreshBadges(); }} />}
 
           <div className="d-card mb-3">
             <div className="d-card-head"><h4>Payments</h4><span className="fs-13">Fees are taken by the split before the money reaches you.</span></div>
@@ -1081,7 +1127,7 @@ export function SandboxView() {
             <h4 className="mb-1">2. Pay with a test card</h4>
             <p className="fs-14">On the payment page, use Paystack&apos;s test card. Try &quot;Decline card&quot; too, to see what your customer sees when a payment fails.</p>
             <div className="d-kv"><div><small>Test card</small><b>4084 0840 8408 4081</b></div><div><small>Expiry / CVV</small><b>Any future date / 408</b></div></div>
-            <p className="fs-13 mt-3 mb-0">Monthly charges, reminders and retries can be simulated here once automatic collections are switched on.</p>
+            <p className="fs-13 mt-3 mb-0">After a test payment, open the plan from <Link href="/dashboard/installments" className="d-link">Payment plans</Link> to jump to the next payment date, decline a charge or make a payment overdue.</p>
           </div>
         </div>
         <div className="col-xl-7">

@@ -3,7 +3,7 @@ import argon2 from 'argon2';
 import { authenticator } from 'otplib';
 import { z } from 'zod';
 import type { Merchant, MerchantUser } from '@prisma/client';
-import { db } from '../db';
+import { db, isUniqueError } from '../db';
 import { redis } from '../redis';
 import { config } from '../config';
 import { requireMerchant, merchantCtx } from '../middleware/auth';
@@ -99,6 +99,7 @@ authRouter.post('/signup', async (req, res) => {
   const slug = await uniqueSlug(body.businessName);
 
   const user = await db.$transaction(async (tx) => {
+    // the email is checked above, but two sign-ups can arrive at the same moment
     const merchant = await tx.merchant.create({
       data: {
         businessName: body.businessName,
@@ -118,6 +119,9 @@ authRouter.post('/signup', async (req, res) => {
       data: { merchantId: merchant.id, email: body.email, name: body.name, role: 'OWNER', passwordHash },
       include: { merchant: true },
     });
+  }).catch((e: unknown) => {
+    if (isUniqueError(e)) throw conflict('email_taken', 'An account with this email already exists. Try signing in.');
+    throw e;
   });
 
   await sendVerificationEmail(user);

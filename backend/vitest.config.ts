@@ -14,7 +14,7 @@ export default defineConfig({
   test: {
     coverage: {
       provider: 'v8',
-      include: ['src/lib/money.ts', 'src/lib/dates.ts', 'src/services/quote.ts', 'src/services/plan-state.ts'],
+      include: ['src/lib/money.ts', 'src/lib/dates.ts', 'src/services/quote.ts', 'src/services/plan-state.ts', 'src/services/collections-rules.ts', 'src/lib/paylink.ts'],
       thresholds: { lines: 100, functions: 100, branches: 100, statements: 100 },
       reporter: ['text', 'html'],
     },

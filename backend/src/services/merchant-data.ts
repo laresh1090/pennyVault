@@ -132,6 +132,11 @@ const AUDIT_TITLES: Record<string, { title: string; ok: boolean }> = {
   'plan.reminded': { title: 'Reminder sent', ok: true },
   'plan.refund_failed': { title: 'Refund failed', ok: false },
   'payment.flagged': { title: 'Payment needs review', ok: false },
+  'plan.overdue': { title: 'Payment overdue', ok: false },
+  'plan.defaulted': { title: 'Plan defaulted', ok: false },
+  'plan.caught_up': { title: 'Back on track', ok: true },
+  'plan.completed': { title: 'Paid in full', ok: true },
+  'refund.failed': { title: 'Refund failed', ok: false },
 };
 
 /**
@@ -162,8 +167,12 @@ export async function recentActivity(s: Scope, currency: string, opts: { take: n
     }
   }
 
+  // one plan: entries about the plan itself and about its payments (a flagged payment, a failed refund)
+  const planTargets = opts.planId
+    ? [opts.planId, ...(await db.transaction.findMany({ where: { planId: opts.planId, mode: s.mode }, select: { id: true } })).map((t) => t.id)]
+    : null;
   const audits = await db.auditLog.findMany({
-    where: { merchantId: s.merchantId, action: { in: Object.keys(AUDIT_TITLES) }, ...(opts.planId ? { targetId: opts.planId } : {}) },
+    where: { merchantId: s.merchantId, action: { in: Object.keys(AUDIT_TITLES) }, ...(planTargets ? { targetId: { in: planTargets } } : {}) },
     orderBy: { createdAt: 'desc' },
     take: opts.take * 2,
   });
@@ -201,7 +210,15 @@ export async function recentActivity(s: Scope, currency: string, opts: { take: n
             ? `${p.itemName} handed over to ${who}`
             : a.action === 'plan.reminded'
               ? `Payment reminder emailed to ${who}`
-              : String(after.message ?? `${p.itemName} for ${who}`);
+              : a.action === 'plan.overdue'
+                ? `${who} missed payment ${((after.installments as number[] | undefined) ?? []).join(', ')} of ${p.tenure} for ${p.itemName}`
+                : a.action === 'plan.defaulted'
+                  ? `${who} is ${String(after.daysLate ?? '')} days late on ${p.itemName}`
+                  : a.action === 'plan.caught_up'
+                    ? `${who} caught up on ${p.itemName}`
+                    : a.action === 'plan.completed'
+                      ? `${who} paid ${p.itemName} in full`
+                      : String(after.message ?? `${p.itemName} for ${who}`);
     events.push({ id: a.id, type: a.action, ok: meta.ok, title: meta.title, text, at: a.createdAt, planId: p.id });
   }
 
@@ -351,6 +368,8 @@ export async function planDetail(s: Scope, id: string, currency: string) {
       lateFeeKobo: i.lateFeeKobo,
       status: i.status,
       paidAt: i.paidAt,
+      attempts: i.attemptCount,
+      nextAttemptAt: i.nextAttemptAt,
     })),
     payments: p.transactions.map(paymentRow),
     refundableKobo: refundableOf(p.transactions),

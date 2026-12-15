@@ -121,7 +121,8 @@ const DISCOVER_TO_UNAVAILABLE: Partial<Record<DiscoverFail, Unavailable>> = {
 export function storeUnavailable(w: Store): Unavailable | null {
   const m = w.merchant;
   if (!m.enabledProducts.includes('installments') || !m.setupDone.includes('installments')) return 'not_enabled';
-  if (m.status === 'SUSPENDED' || m.status === 'REJECTED') return 'not_enabled';
+  // A rejected business keeps test mode while it fixes things; live is off until approved.
+  if (m.status === 'SUSPENDED') return 'not_enabled';
   if (w.mode === 'LIVE' && !m.liveEnabled) return 'live_not_approved';
   if (w.rules.priceSource === 'SERVER_SESSION') return 'server_sessions_only';
   return null;

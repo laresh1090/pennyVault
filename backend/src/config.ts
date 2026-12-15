@@ -36,7 +36,18 @@ const schema = z
 
     RESEND_API_KEY: optional,
     EMAIL_FROM: z.string().default('PennyVault <noreply@pennyvault.com>'),
+    // Gets "merchant submitted for review" and alerts (reconciliation problems).
     OPS_EMAIL: z.string().email().default('ops@pennyvault.com'),
+
+    // Admin console: comma-separated IPs allowed to call /v1/admin (empty = any IP; set it in production).
+    ADMIN_IP_ALLOWLIST: z
+      .string()
+      .optional()
+      .default('')
+      .transform((v) => v.split(',').map((s) => s.trim()).filter(Boolean)),
+
+    // Error reporting (sentry.io). Empty = off.
+    SENTRY_DSN: optional,
 
     // Development only: let our server read product pages on localhost (the demo shop). Never in production.
     DISCOVERY_ALLOW_PRIVATE: bool,

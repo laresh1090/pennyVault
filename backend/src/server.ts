@@ -4,6 +4,9 @@ import { logger } from './logger';
 import { db } from './db';
 import { redis } from './redis';
 import { closeQueues, scheduleRepeatingJobs, startWorkers } from './jobs/queue';
+import { flushMonitoring, initMonitoring } from './lib/monitoring';
+
+void initMonitoring('api');
 
 const app = buildApp();
 
@@ -33,6 +36,7 @@ async function shutdown(signal: string) {
   server.close(async () => {
     await Promise.all(workers.map((w) => w.close()));
     await closeQueues();
+    await flushMonitoring();
     await db.$disconnect();
     redis.disconnect();
     process.exit(0);

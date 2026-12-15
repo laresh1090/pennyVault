@@ -13,12 +13,14 @@ import { logger } from './logger';
 import { db } from './db';
 import './jobs/handlers';
 import { closeQueues, QUEUES, scheduleRepeatingJobs, startWorkers } from './jobs/queue';
+import { flushMonitoring, initMonitoring } from './lib/monitoring';
 
 if (!config.REDIS_URL) {
   logger.error('REDIS_URL is empty: without Redis, jobs run inside the API and no worker is needed.');
   process.exit(1);
 }
 
+void initMonitoring('worker');
 const workers = startWorkers();
 logger.info(`PennyVault worker running (queues: ${QUEUES.join(', ')})`);
 scheduleRepeatingJobs().catch((err) => logger.error({ err }, '[jobs] could not schedule the repeating jobs'));
@@ -28,6 +30,7 @@ async function shutdown(signal: string) {
   setTimeout(() => process.exit(1), 30_000).unref();
   await Promise.all(workers.map((w) => w.close()));
   await closeQueues();
+  await flushMonitoring();
   await db.$disconnect();
   process.exit(0);
 }

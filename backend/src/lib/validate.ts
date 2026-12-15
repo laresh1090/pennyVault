@@ -53,3 +53,17 @@ export function normalizeOrigin(input: string): string | null {
   if (url.protocol === 'http:' && !local) return null;
   return url.origin;
 }
+
+/**
+ * Which websites may show a checkout inside a frame (the widget overlay): the store's allowed
+ * websites plus the page the checkout started from. Local test addresses only in test mode.
+ */
+export function frameAncestors(allowedDomains: string[], pageUrl: string | null, mode: 'TEST' | 'LIVE'): string[] {
+  const out = new Set<string>();
+  for (const d of [...allowedDomains, pageUrl ?? '']) {
+    const origin = d ? normalizeOrigin(d) : null;
+    if (!origin || (mode === 'LIVE' && isLocalOrigin(origin))) continue;
+    out.add(origin);
+  }
+  return [...out];
+}

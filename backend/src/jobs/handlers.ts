@@ -7,6 +7,7 @@ import { registerHandler } from './queue';
 import { processPaystackEvent } from '../services/paystack-events';
 import { sendNotification } from '../services/notifications';
 import { deliverWebhook, runWebhookRetries } from '../services/merchant-webhooks';
+import { runCleanup, runReconciliation } from '../services/reconciliation';
 import { chargeInstallment, expireSessions, runCollections, runOverdue, runReminders, runRetries, warnExpiringCards } from '../services/collections';
 
 registerHandler('paystack.event', ({ eventId }) => processPaystackEvent(eventId));
@@ -37,4 +38,10 @@ registerHandler('webhook.deliver', async ({ deliveryId }) => {
 });
 registerHandler('webhooks.retry', async () => {
   await runWebhookRetries();
+});
+registerHandler('reconcile.daily', async () => {
+  await runReconciliation();
+});
+registerHandler('cleanup.daily', async () => {
+  await runCleanup();
 });

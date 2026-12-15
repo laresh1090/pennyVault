@@ -12,7 +12,8 @@ import { emailSchema, isLocalOrigin, normalizeOrigin } from '../../lib/validate'
 import { badRequest, forbidden } from '../../lib/errors';
 import { issueApiKeys } from '../../services/keys';
 import { upsertSubaccount } from '../../services/subaccounts';
-import { publicMerchant } from '../../services/views';
+import { merchantChecklist, publicMerchant } from '../../services/views';
+import { submitForReview } from '../../services/review';
 
 // Product setup (rules, affiliate program, Harjota) is in ./products.ts and the catalog in
 // ./catalog.ts. Webhooks, team and review are added when those dashboard pages are built.
@@ -164,4 +165,13 @@ r.put('/domains', can('developer'), async (req, res) => {
   const updated = await db.merchant.update({ where: { id: merchant.id }, data: { allowedDomains: normalized } });
   await audit({ actorType: 'MERCHANT_USER', actorId: user.id, merchantId: merchant.id, action: 'merchant.domains.update', before: merchant.allowedDomains, after: normalized, ip: req.ip });
   res.json({ domains: normalized, localOnly: normalized.filter(isLocalOrigin), merchant: publicMerchant(updated) });
+});
+
+// ================================================================ GOING LIVE
+
+/** Ask PennyVault to review the business for live mode (the Get started list must be finished). */
+r.post('/review/submit', can('settings'), async (req, res) => {
+  const { merchant, user } = merchantCtx(req);
+  const updated = await submitForReview(merchant, user, req.ip);
+  res.json({ merchant: publicMerchant(updated), checklist: await merchantChecklist(updated) });
 });

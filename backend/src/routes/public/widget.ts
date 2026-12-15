@@ -5,6 +5,7 @@ import { config } from '../../config';
 import { AppError, notFound } from '../../lib/errors';
 import { rateLimit } from '../../lib/ratelimit';
 import { onAllowedSite } from '../../lib/safe-fetch';
+import { frameAncestors } from '../../lib/validate';
 import { QuoteError, quoteAll, type Quote } from '../../services/quote';
 import { rulesForItem } from '../../services/plan-options';
 import { buildAgreement } from '../../services/agreement';
@@ -208,6 +209,18 @@ checkoutRouter.post('/sessions', widgetAccess, async (req, res) => {
     },
   });
   res.status(201).json({ sessionId: session.id, checkoutUrl: `${config.CHECKOUT_URL}/checkout/${session.id}`, expiresAt: session.expiresAt });
+});
+
+/**
+ * Which websites may frame this checkout. The checkout site's proxy asks before serving the page
+ * and sends `Content-Security-Policy: frame-ancestors` with the answer, so another site can't put
+ * a store's checkout inside its own page.
+ */
+checkoutRouter.get('/sessions/:id/frame', async (req, res) => {
+  const s = await db.checkoutSession.findUnique({ where: { id: req.params.id }, select: { mode: true, pageUrl: true, merchant: { select: { allowedDomains: true } } } });
+  if (!s) throw notFound('Checkout');
+  res.set('Cache-Control', 'private, max-age=60');
+  res.json({ frameAncestors: frameAncestors(s.merchant.allowedDomains, s.pageUrl, s.mode) });
 });
 
 /** What the checkout page shows. The session id is the only thing needed (M4 adds the buyer's OTP). */

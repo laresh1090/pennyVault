@@ -914,3 +914,21 @@ body.pv-dash .d-sim-grid .d-btn { justify-content: flex-start; }
 .pv-pay-notice p { color: #4B5563; font-size: 14px; line-height: 1.55; }
 .pv-pay-notice.ok i { color: #12B76A; }
 .pv-co-card p.pv-co-notice { line-height: 1.5; }
+
+/* ============ M10: test/live switch, review banners, admin console ============ */
+body.pv-dash .d-mode-switch { flex: none; }
+body.pv-dash .d-mode-switch button { padding: 5px 12px; }
+body.pv-dash .d-mode-switch button.live.active { background: var(--primary-color); color: #fff; }
+body.pv-dash .d-banner.d-banner-warn { display: flex; background: #FDECEC; color: #8A1F1F; border-bottom-color: #F5C2C2; }
+body.pv-dash .d-review-box { border: 1px solid var(--d-line); border-radius: 12px; padding: 16px; background: var(--d-bg); }
+body.pv-dash .d-review-box ul { margin: 8px 0 0; padding-left: 18px; font-size: 14px; }
+body.pv-admin .d-kv-list { display: grid; grid-template-columns: 180px 1fr; gap: 8px 16px; font-size: 14px; margin: 0; }
+body.pv-admin .d-kv-list dt { color: var(--d-muted); font-weight: 500; }
+body.pv-admin .d-kv-list dd { margin: 0; color: var(--d-text); word-break: break-word; }
+body.pv-admin .d-json { font-size: 12px; background: var(--d-bg); border-radius: 8px; padding: 8px 10px; margin: 0; white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto; }
+body.pv-admin .d-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+body.pv-admin .d-filters .d-input { width: auto; min-width: 180px; padding: 8px 12px; }
+@media (max-width: 575.98px) {
+  body.pv-admin .d-kv-list { grid-template-columns: 1fr; gap: 2px; }
+  body.pv-admin .d-kv-list dd { margin-bottom: 8px; }
+}

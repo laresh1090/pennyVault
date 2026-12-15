@@ -44,7 +44,7 @@ export const requireSecretKey: RequestHandler = async (req, _res, next) => {
   const key = await db.apiKey.findUnique({ where: { secretKeyHash: sha256(m[1]) }, include: { merchant: { include: { rules: true } } } });
   if (!key || key.revokedAt) throw new AppError(401, 'invalid_key', 'This secret key is not valid. Find your current keys in the dashboard (Settings → Integration).');
   const { merchant, ...apiKey } = key;
-  if (merchant.status === 'SUSPENDED' || merchant.status === 'REJECTED') throw new AppError(403, 'forbidden', 'This business account is not active.');
+  if (merchant.status === 'SUSPENDED') throw new AppError(403, 'forbidden', 'This business account is not active.');
   if (key.mode === 'LIVE' && !merchant.liveEnabled) throw new AppError(403, 'forbidden', 'Live mode is not enabled for this business yet.');
   await rateLimit(`api:${key.id}`, 300, 60);
   const { rules, ...plain } = merchant;

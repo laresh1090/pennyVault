@@ -16,6 +16,7 @@ import { Queue, Worker, type JobsOptions } from 'bullmq';
 import { Redis } from 'ioredis';
 import { config } from '../config';
 import { logger } from '../logger';
+import { reportError } from '../lib/monitoring';
 
 export type JobName =
   | 'paystack.event'
@@ -28,7 +29,9 @@ export type JobName =
   | 'sessions.expire'
   | 'cards.expiring'
   | 'webhook.deliver'
-  | 'webhooks.retry';
+  | 'webhooks.retry'
+  | 'reconcile.daily'
+  | 'cleanup.daily';
 
 type Scheduled = Record<string, never>;
 
@@ -44,6 +47,8 @@ export interface JobData {
   'cards.expiring': Scheduled;
   'webhook.deliver': { deliveryId: string };
   'webhooks.retry': Scheduled;
+  'reconcile.daily': Scheduled;
+  'cleanup.daily': Scheduled;
 }
 
 type Handler<N extends JobName> = (data: JobData[N]) => Promise<void>;
@@ -66,6 +71,8 @@ const ROUTES: Record<JobName, { queue: string; opts: JobsOptions }> = {
   // Merchant webhooks keep their own retry times in the database (merchant-webhooks.ts): one try per job.
   'webhook.deliver': { queue: 'webhooks', opts: { attempts: 1 } },
   'webhooks.retry': { queue: 'scheduled', opts: { attempts: 1 } },
+  'reconcile.daily': { queue: 'scheduled', opts: daily },
+  'cleanup.daily': { queue: 'scheduled', opts: daily },
 };
 
 /**
@@ -80,6 +87,9 @@ export const SCHEDULES: { name: JobName; cron: string }[] = [
   { name: 'sessions.expire', cron: '5 * * * *' },
   { name: 'cards.expiring', cron: '0 10 1 * *' },
   { name: 'webhooks.retry', cron: '* * * * *' },
+  // after midnight's overdue run, before the morning charges
+  { name: 'reconcile.daily', cron: '0 2 * * *' },
+  { name: 'cleanup.daily', cron: '0 3 * * *' },
 ];
 
 export const QUEUES = [...new Set(Object.values(ROUTES).map((r) => r.queue))];
@@ -152,7 +162,11 @@ export function startWorkers(): Worker[] {
       },
       { connection: connection(), prefix: 'pvq', concurrency: 5 },
     );
-    w.on('failed', (job, err) => logger.warn({ job: job?.name, id: job?.id, attempt: job?.attemptsMade, err: err.message }, '[jobs] failed'));
+    w.on('failed', (job, err) => {
+      logger.warn({ job: job?.name, id: job?.id, attempt: job?.attemptsMade, err: err.message }, '[jobs] failed');
+      // the last try failed: someone should look
+      if (job && job.attemptsMade >= (job.opts.attempts ?? 1)) reportError(err, { job: job.name, id: job.id });
+    });
     w.on('error', (err) => logger.error({ err: err.message, queue }, '[jobs] worker error'));
     return w;
   });

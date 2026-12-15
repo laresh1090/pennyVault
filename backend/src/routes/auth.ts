@@ -10,10 +10,11 @@ import { requireMerchant, merchantCtx } from '../middleware/auth';
 import { createSession, destroySession, destroyAllSessionsFor, getSession } from '../lib/sessions';
 import { rateLimit, resetRateLimit } from '../lib/ratelimit';
 import { createLinkToken, readLinkToken } from '../lib/tokens';
-import { decrypt, encrypt, randomString } from '../lib/crypto';
+import { encrypt, randomString } from '../lib/crypto';
 import { AppError, badRequest, conflict, forbidden, unauthorized } from '../lib/errors';
 import { COUNTRY_CURRENCY, CURRENCIES, PRODUCTS, emailSchema, nameSchema, passwordSchema } from '../lib/validate';
 import { audit } from '../lib/audit';
+import { totpValid } from '../lib/totp';
 import { flag } from '../lib/flags';
 import { issueApiKeys } from '../services/keys';
 import { notify } from '../services/notifications';
@@ -168,7 +169,7 @@ authRouter.post('/login', async (req, res) => {
 
   if (user.totpSecretEnc) {
     if (!body.totp) throw new AppError(401, 'totp_required', 'Enter the 6-digit code from your authenticator app.');
-    if (!authenticator.check(body.totp, decrypt(user.totpSecretEnc))) throw unauthorized('That authenticator code is not correct.');
+    if (!totpValid(body.totp, user.totpSecretEnc)) throw unauthorized('That authenticator code is not correct.');
   }
 
   await resetRateLimit(`login:${body.email}`);
@@ -246,7 +247,7 @@ authRouter.post('/2fa/enable', requireMerchant, async (req, res) => {
   const { code } = z.object({ code: z.string().regex(/^\d{6}$/) }).parse(req.body);
   const pending = await redis.get(`totp-setup:${user.id}`);
   if (!pending) throw badRequest('setup_expired', 'Start 2FA setup again.');
-  if (!authenticator.check(code, decrypt(pending))) throw badRequest('invalid_code', 'That code is not correct.');
+  if (!totpValid(code, pending)) throw badRequest('invalid_code', 'That code is not correct.');
   await db.merchantUser.update({ where: { id: user.id }, data: { totpSecretEnc: pending } });
   await redis.del(`totp-setup:${user.id}`);
   await audit({ actorType: 'MERCHANT_USER', actorId: user.id, merchantId: user.merchantId, action: 'merchant.2fa_enabled', ip: req.ip });
@@ -258,7 +259,7 @@ authRouter.post('/2fa/disable', requireMerchant, async (req, res) => {
   const body = z.object({ password: z.string(), code: z.string().regex(/^\d{6}$/) }).parse(req.body);
   if (!user.totpSecretEnc || !user.passwordHash) throw badRequest('not_enabled', '2FA is not turned on.');
   const ok =
-    (await argon2.verify(user.passwordHash, body.password)) && authenticator.check(body.code, decrypt(user.totpSecretEnc));
+    (await argon2.verify(user.passwordHash, body.password)) && totpValid(body.code, user.totpSecretEnc);
   if (!ok) throw unauthorized('Password or code is incorrect.');
   await db.merchantUser.update({ where: { id: user.id }, data: { totpSecretEnc: null } });
   await audit({ actorType: 'MERCHANT_USER', actorId: user.id, merchantId: user.merchantId, action: 'merchant.2fa_disabled', ip: req.ip });

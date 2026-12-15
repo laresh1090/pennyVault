@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { api, ApiError, type Me, type Merchant, type ProductKey } from "@/lib/api";
+import { api, ApiError, dashboardMode, setDashboardMode, type DashboardMode, type Me, type Merchant, type ProductKey } from "@/lib/api";
 import { money as fmtMoney } from "@/lib/money";
 import { confirmAction, showError, showInfo } from "@/lib/alerts";
 import { DashboardContext, PRODUCT_KEYS, PRODUCT_META, type Badges, type OverviewTab } from "./dashboard-context";
@@ -48,28 +48,40 @@ export default function DashboardShell({ children }: { children: React.ReactNode
   const searchRef = useRef<HTMLDivElement>(null);
 
   // ---------------------------------------------------------------- session
+  const loadMe = useCallback(
+    () =>
+      api<Me>("/v1/auth/me")
+        .then((m) => {
+          if (!m.merchant.onboarding.complete) router.replace("/onboarding");
+          else setMe(m);
+        })
+        .catch((e: ApiError) => {
+          if (e.status === 401) router.replace("/login");
+          // live was picked in this browser but isn't allowed (any more): back to test
+          else if (e.status === 403 && dashboardMode() === "live") {
+            setDashboardMode("test");
+            window.location.reload();
+          } else setFailed(e.message);
+        }),
+    [router],
+  );
   useEffect(() => {
-    api<Me>("/v1/auth/me")
-      .then((m) => {
-        if (!m.merchant.onboarding.complete) router.replace("/onboarding");
-        else setMe(m);
-      })
-      .catch((e: ApiError) => {
-        if (e.status === 401) router.replace("/login");
-        else setFailed(e.message);
-      });
-  }, [router]);
+    void loadMe();
+  }, [loadMe]);
 
   // The dashboard styles hang off <body> classes (pv-dash, mode-sandbox, nav-open)
   useEffect(() => {
     const b = document.body;
-    b.classList.add("pv-dash", "mode-sandbox");
+    b.classList.add("pv-dash");
     b.classList.remove("pv-site");
     return () => {
       b.classList.remove("pv-dash", "mode-sandbox", "nav-open");
       b.classList.add("pv-site");
     };
   }, []);
+  useEffect(() => {
+    document.body.classList.toggle("mode-sandbox", me?.mode !== "live");
+  }, [me?.mode]);
 
   // Close the mobile nav and the account menu after navigating
   useEffect(() => {
@@ -138,18 +150,34 @@ export default function DashboardShell({ children }: { children: React.ReactNode
     router.replace("/login");
   };
 
-  const goLive = () =>
+  /** Show test or live data. Everything reloads, so no page keeps the other mode's numbers. */
+  const switchMode = (mode: DashboardMode) => {
+    if (mode === me?.mode) return;
+    setDashboardMode(mode);
+    window.location.reload();
+  };
+
+  const goLive = () => {
+    if (me?.merchant.liveEnabled) return switchMode("live");
+    if (me?.merchant.status === "PENDING_REVIEW") {
+      return void showInfo("Your business is with the PennyVault team for review. We'll email you when live mode is on, usually within two working days.", "Review in progress");
+    }
     void showInfo(
-      "Finish the Get started list and submit your business for review. Once PennyVault approves it, you can switch to live keys here.",
+      "Finish the Get started list on your overview and submit your business for review. Once PennyVault approves it, you can switch to live here.",
       "Live mode isn't on yet",
     );
+  };
+
+  const reloadMe = useCallback(async () => {
+    await loadMe();
+  }, [loadMe]);
 
   const ctx = useMemo(
     () =>
       me
-        ? { me, setMerchant, toast, enableProduct, money: (minor: number | string) => fmtMoney(minor, me.merchant.currency), overviewTab, setOverviewTab, badges, refreshBadges }
+        ? { me, setMerchant, reloadMe, toast, enableProduct, money: (minor: number | string) => fmtMoney(minor, me.merchant.currency), overviewTab, setOverviewTab, badges, refreshBadges }
         : null,
-    [me, setMerchant, toast, enableProduct, overviewTab, badges, refreshBadges],
+    [me, setMerchant, reloadMe, toast, enableProduct, overviewTab, badges, refreshBadges],
   );
 
   // ---------------------------------------------------------------- render
@@ -240,7 +268,14 @@ export default function DashboardShell({ children }: { children: React.ReactNode
               </div>
             )}
             <div className="d-grow"></div>
-            {live && <span className="d-badge green d-live-badge">Live</span>}
+            {merchant.liveEnabled ? (
+              <div className="d-pills d-mode-switch" role="group" aria-label="Test or live data">
+                <button type="button" className={!live ? "active" : undefined} aria-pressed={!live} onClick={() => switchMode("test")}>Test</button>
+                <button type="button" className={live ? "active live" : undefined} aria-pressed={live} onClick={() => switchMode("live")}>Live</button>
+              </div>
+            ) : (
+              live && <span className="d-badge green d-live-badge">Live</span>
+            )}
             <div className="d-search-wrap" ref={searchRef}>
               <button
                 type="button"
@@ -293,8 +328,17 @@ export default function DashboardShell({ children }: { children: React.ReactNode
               <i className="fa-regular fa-flask"></i>
               <span>
                 <b>Sandbox mode.</b> You&apos;re using test keys. No real money moves.
+                {merchant.status === "PENDING_REVIEW" && " Your business is being reviewed for live mode."}
               </span>
               <a href="#" onClick={(e) => { e.preventDefault(); goLive(); }}>Switch to live</a>
+            </div>
+          )}
+          {merchant.status === "REJECTED" && merchant.reviewNote && (
+            <div className="d-banner d-banner-warn">
+              <i className="fa-regular fa-circle-exclamation"></i>
+              <span>
+                <b>Changes needed before live mode:</b> {merchant.reviewNote} Fix this, then submit again from your overview.
+              </span>
             </div>
           )}
 

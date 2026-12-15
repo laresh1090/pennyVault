@@ -10,6 +10,8 @@ export interface DashboardCtx {
   me: Me;
   /** replace the merchant after a save */
   setMerchant: (m: Merchant) => void;
+  /** load the session again (after submitting for review...) */
+  reloadMe: () => Promise<void>;
   /** small message in the bottom-right corner (residem .d-toast) */
   toast: (msg: string) => void;
   /** turn on another product, then continue its setup in the onboarding wizard */

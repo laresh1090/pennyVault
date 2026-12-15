@@ -25,6 +25,8 @@ import { portalRouter } from './routes/public/portal';
 import { paystackWebhookRouter } from './routes/webhooks/paystack';
 import { merchantWebhooksRouter } from './routes/merchant/webhooks';
 import { serverApiRouter } from './routes/api/server';
+import { adminRouter } from './routes/admin/admin';
+import { adminIpAllowlist } from './middleware/admin';
 import './jobs/handlers'; // so queued jobs can also run inline (no Redis)
 
 export function buildApp() {
@@ -70,6 +72,9 @@ export function buildApp() {
     merchantSandboxRouter,
     merchantWebhooksRouter,
   );
+
+  // PennyVault staff console (its own cookie, 2FA at every sign-in, optional IP allowlist).
+  app.use('/v1/admin', adminIpAllowlist, cors({ origin: config.ADMIN_APP_URL, credentials: true }), requireJson, adminRouter);
 
   // Public: the script tag on merchants' websites, and the checkout page. Their own CORS (allowed websites only).
   app.use('/v1/widget', widgetRouter);

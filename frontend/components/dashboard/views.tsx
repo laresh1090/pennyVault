@@ -2,8 +2,8 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { api, ApiError, type Merchant, type ProductKey } from "@/lib/api";
-import { showError, showFieldErrors, type FieldIssue } from "@/lib/alerts";
+import { api, ApiError, setDashboardMode, type Merchant, type ProductKey } from "@/lib/api";
+import { confirmAction, showError, showFieldErrors, showInfo, type FieldIssue } from "@/lib/alerts";
 import { countryByCode, currencyByCode } from "@/lib/geo";
 import { OUTLET_KINDS, WEEKDAYS } from "@/components/onboarding/product-setup";
 import { PRODUCT_KEYS, PRODUCT_META, useDashboard } from "./dashboard-context";
@@ -41,10 +41,43 @@ interface Step {
 }
 
 export function OverviewView() {
-  const { me, money, enableProduct, toast, overviewTab: tab, setOverviewTab: setTab } = useDashboard();
-  const { merchant, user } = me;
+  const { me, money, enableProduct, toast, reloadMe, overviewTab: tab, setOverviewTab: setTab } = useDashboard();
+  const { merchant, user, checklist: c } = me;
   const on = (k: ProductKey) => merchant.enabledProducts.includes(k);
   const o = merchant.onboarding;
+  const moneyProducts = on("installments") || on("affiliates");
+  const canSubmit = user.role === "OWNER" || user.role === "ADMIN";
+
+  const submitForReview = async () => {
+    if (!c.readyToSubmit) {
+      const missing = [
+        !c.profile && "your business profile (phone and RC number)",
+        !c.bank && "your payout bank account",
+        !c.domain && "your website (Settings, Integration)",
+        !c.testPlan && "one test checkout",
+      ].filter(Boolean);
+      return void showInfo(`Before we can review your business, add ${missing.join(", ")}.`, "Almost there");
+    }
+    if (!canSubmit) return void showInfo("Ask the owner or an admin of this business to submit it for review.", "Owners submit");
+    const ok = await confirmAction(
+      "Submit for review?",
+      "The PennyVault team checks your business details, bank account and website, usually within two working days. Test mode keeps working while you wait.",
+      "Submit",
+    );
+    if (!ok) return;
+    try {
+      await api("/v1/merchant/review/submit", { body: {} });
+      await reloadMe();
+      toast("Submitted. We'll email you when it's reviewed");
+    } catch (e) {
+      void showError((e as ApiError).message);
+    }
+  };
+
+  const switchToLive = () => {
+    setDashboardMode("live");
+    window.location.reload();
+  };
 
   const resend = async () => {
     try {
@@ -56,16 +89,34 @@ export function OverviewView() {
   };
 
   const steps: Step[] = [
-    { title: "Create your business profile", text: "Business name, industry and currency", done: true },
+    { title: "Complete your business profile", text: "Business name, industry, phone and RC number", done: c.profile, href: "/dashboard/settings#business", cta: "Complete" },
     { title: "Confirm your email", text: `We sent a link to ${user.email}`, done: user.emailVerified, action: resend, cta: "Resend" },
     ...(o.needsBank ? [{ title: "Add your bank for payouts", text: "We create your Paystack subaccount", done: o.bankDone, href: "/dashboard/payouts" }] : []),
     ...PRODUCT_KEYS.filter(on).map((k) => ({ title: `Set up ${PRODUCT_META[k].name}`, text: "Saved during sign-up. Change it any time.", done: o.setupDone.includes(k), href: PRODUCT_META[k].href })),
-    ...(on("installments") || on("affiliates")
-      ? [{ title: "Install the script on your website", text: "Paste one script tag before </body>", done: false, href: "/dashboard/settings#integration", cta: "Get code" }]
+    ...(moneyProducts
+      ? [{ title: "Add your website and install the script", text: "Add your website, then paste one script tag before </body>", done: c.domain, href: "/dashboard/settings#integration", cta: "Get code" }]
       : []),
-    ...(on("installments") ? [{ title: "Run a test checkout", text: "Try the customer flow in sandbox mode", done: false, href: "/dashboard/sandbox" }] : []),
+    ...(on("installments") ? [{ title: "Run a test checkout", text: "Try the customer flow in sandbox mode", done: c.testPlan, href: "/dashboard/sandbox" }] : []),
     ...(on("affiliates") ? [{ title: "Invite your first affiliate", text: "Share your program with someone who sells for you", done: false, href: "/dashboard/affiliates" }] : []),
     ...(on("harjota") ? [{ title: "Record this week's sales and costs", text: "Your first report goes out at the start of next week", done: false, href: "/dashboard/harjota" }] : []),
+    ...(moneyProducts
+      ? [
+          {
+            title: merchant.status === "REJECTED" ? "Submit for review again" : "Submit for review",
+            text: merchant.status === "PENDING_REVIEW" ? "Submitted. We'll email you when it's reviewed." : "PennyVault checks your details before real money moves",
+            done: c.submitted,
+            action: () => void submitForReview(),
+            cta: "Submit",
+          },
+          {
+            title: "Go live",
+            text: merchant.liveEnabled ? "Switch to Live, create live keys and swap them into your script tag" : "Opens once your business is approved",
+            done: me.mode === "live",
+            action: merchant.liveEnabled ? switchToLive : () => void showInfo("Live mode opens once PennyVault approves your business.", "Not yet"),
+            cta: "Switch to live",
+          },
+        ]
+      : []),
   ];
   const done = steps.filter((s) => s.done).length;
 
@@ -505,7 +556,7 @@ function BankPane() {
       <div className="d-kv mb-3">
         <div><small>Bank</small><b>{bank?.bankName ?? "No bank added"}</b></div>
         <div><small>Account</small><b>{bank ? `•••• ${bank.accountNumberLast4}` : "-"}</b></div>
-        <div><small>Paystack subaccount</small><b>{onboarding.bankDone ? "Created (test)" : "Pending"}</b></div>
+        <div><small>Paystack subaccount</small><b>{!onboarding.bankDone ? "Pending" : me.merchant.liveEnabled ? "Created (test and live)" : "Created (test)"}</b></div>
       </div>
       <p className="fs-14 mb-0">To change your settlement account, email <a className="d-link" href="mailto:hello@pennyvault.com">hello@pennyvault.com</a>. We re-verify the new account with Paystack before any money moves to it.</p>
     </div>

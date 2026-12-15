@@ -2,6 +2,7 @@ import type { ErrorRequestHandler, RequestHandler } from 'express';
 import { ZodError } from 'zod';
 import { AppError } from '../lib/errors';
 import { logger } from '../logger';
+import { reportError } from '../lib/monitoring';
 
 export const notFoundHandler: RequestHandler = (_req, res) => {
   res.status(404).json({ error: { code: 'not_found', message: 'This endpoint does not exist.' } });
@@ -15,7 +16,10 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
     return;
   }
   if (err instanceof AppError) {
-    if (err.status >= 500) logger.error({ err, path: req.path }, err.message);
+    if (err.status >= 500) {
+      logger.error({ err, path: req.path }, err.message);
+      reportError(err, { path: req.path });
+    }
     res.status(err.status).json({ error: { code: err.code, message: err.message, details: err.details } });
     return;
   }
@@ -25,5 +29,6 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
     return;
   }
   logger.error({ err, path: req.path }, 'Unhandled error');
+  reportError(err, { path: req.path });
   res.status(500).json({ error: { code: 'server_error', message: 'Something went wrong on our side. Please try again.' } });
 };

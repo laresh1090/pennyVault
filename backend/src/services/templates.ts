@@ -286,6 +286,60 @@ export const templates = {
       ],
       { label: 'Open the plan', url: d.link },
     ),
+
+  // ---------------------------------------------------------------- review and live mode
+
+  merchant_review_approved: (d: TemplateData) =>
+    email(
+      `${d.store} is approved for live payments`,
+      [
+        `Hi ${d.name},`,
+        `Good news: PennyVault approved ${d.store}. Live mode is now on for your account.`,
+        'Next: open your dashboard, switch to Live, create your live keys (Settings → Integration), then swap the test key in your script tag for the live one. Real payments start as soon as the live key is on your website.',
+        d.fee,
+      ],
+      { label: 'Open your dashboard', url: d.link },
+    ),
+
+  merchant_review_rejected: (d: TemplateData) =>
+    email(
+      `${d.store} needs a few changes before going live`,
+      [
+        `Hi ${d.name},`,
+        `We reviewed ${d.store} and can't turn on live payments yet. Here is what to change:`,
+        d.reason,
+        'Make the changes, then submit again from the Get started list on your dashboard. Test mode keeps working in the meantime.',
+      ],
+      { label: 'Open your dashboard', url: d.link },
+    ),
+
+  merchant_suspended: (d: TemplateData) =>
+    email(
+      `${d.store} has been suspended on PennyVault`,
+      [
+        `Hi ${d.name},`,
+        `We suspended ${d.store}. While it is suspended, the installments button, checkout and the API stop taking new plans, and the dashboard is closed.`,
+        d.reason ? `Reason: ${d.reason}` : undefined,
+        'Existing customer plans keep running, so buyers can finish paying. Reply to this email or contact support to resolve it.',
+      ],
+    ),
+
+  merchant_reactivated: (d: TemplateData) =>
+    email(`${d.store} is active again on PennyVault`, [`Hi ${d.name},`, `We lifted the suspension on ${d.store}. Your dashboard and checkout work again.`], {
+      label: 'Open your dashboard',
+      url: d.link,
+    }),
+
+  // ---------------------------------------------------------------- to the PennyVault team (OPS_EMAIL)
+
+  ops_review_request: (d: TemplateData) =>
+    email(
+      `Review request: ${d.store}`,
+      [`${d.store} (${d.email}) submitted their business for live mode.`, `Industry: ${d.industry}. Website: ${d.domains}.`],
+      { label: 'Open in the admin console', url: d.link },
+    ),
+
+  ops_alert: (d: TemplateData) => email(`[PennyVault alert] ${d.title}`, [d.summary, ...String(d.lines ?? '').split('\n')], d.link ? { label: 'Open the admin console', url: d.link } : undefined),
 };
 
 export type Template = keyof typeof templates;

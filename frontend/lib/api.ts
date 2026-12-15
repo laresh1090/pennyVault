@@ -27,15 +27,35 @@ export class ApiError extends Error {
   }
 }
 
+// ---------------------------------------------------------------- test / live
+
+const MODE_KEY = "pv_mode";
+export type DashboardMode = "test" | "live";
+
+/** Which data the merchant dashboard shows: test (default) or live. Kept in this browser. */
+export function dashboardMode(): DashboardMode {
+  if (typeof window === "undefined") return "test";
+  return window.localStorage.getItem(MODE_KEY) === "live" ? "live" : "test";
+}
+
+export function setDashboardMode(mode: DashboardMode): void {
+  if (mode === "live") window.localStorage.setItem(MODE_KEY, "live");
+  else window.localStorage.removeItem(MODE_KEY);
+}
+
+/** Dashboard calls carry the mode; the API refuses live until the business is approved. */
+const usesMode = (path: string) => path.startsWith("/v1/merchant") || path.startsWith("/v1/auth/me");
+
 export async function api<T>(path: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<T> {
   const method = init.method ?? (init.body === undefined ? "GET" : "POST");
+  const headers: Record<string, string> = { ...(usesMode(path) && dashboardMode() === "live" ? { "X-PV-Mode": "live" } : {}), ...init.headers };
   let res: Response;
   try {
     res = await fetch(`/api${path}`, {
       method,
       credentials: "same-origin",
       // The API only accepts JSON for writes (its CSRF protection), so always send the header and a body.
-      headers: method === "GET" ? init.headers : { "Content-Type": "application/json", ...init.headers },
+      headers: method === "GET" ? headers : { "Content-Type": "application/json", ...headers },
       body: method === "GET" ? undefined : JSON.stringify(init.body ?? {}),
     });
   } catch {
@@ -75,8 +95,10 @@ export interface Merchant {
   currency: string;
   phone: string | null;
   rcNumber: string | null;
-  status: string;
+  status: "ONBOARDING" | "PENDING_REVIEW" | "ACTIVE" | "SUSPENDED" | "REJECTED";
   liveEnabled: boolean;
+  /** why the review was refused (REJECTED) */
+  reviewNote: string | null;
   enabledProducts: string[];
   /** websites allowed to show the installments button, as origins ("https://shop.com") */
   allowedDomains: string[];
@@ -95,8 +117,20 @@ export interface Session {
   merchant: Merchant;
 }
 
+/** The "Get started" list, and whether the business can ask for live mode. */
+export interface Checklist {
+  profile: boolean;
+  bank: boolean;
+  domain: boolean;
+  testPlan: boolean;
+  submitted: boolean;
+  live: boolean;
+  readyToSubmit: boolean;
+}
+
 export interface Me extends Session {
-  mode: "test" | "live";
+  mode: DashboardMode;
+  checklist: Checklist;
 }
 
 /** Where a signed-in merchant belongs: back into the wizard if setup isn't finished, else the dashboard. */

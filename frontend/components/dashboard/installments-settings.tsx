@@ -449,24 +449,35 @@ export function KeysCard() {
   const [revealed, setRevealed] = useState<{ publicKey: string; secretKey: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const canRoll = me.user.role === "OWNER" || me.user.role === "ADMIN" || me.user.role === "DEVELOPER";
+  // The keys of the mode the dashboard is showing (Test / Live switch in the top bar).
+  const mode = me.mode;
+  const label = mode === "live" ? "live" : "sandbox";
 
   useEffect(() => {
     api<ApiKeyView[]>("/v1/merchant/keys")
       .then(setKeys)
       .catch((e: ApiError) => setError(e.message));
   }, []);
-  const test = keys?.find((k) => k.mode === "test");
+  const current = keys?.find((k) => k.mode === mode);
+  // Live keys are made by the business after approval (the secret is shown to them once).
+  const noLiveKeys = mode === "live" && keys !== null && !current;
 
   const roll = async () => {
-    const ok = await confirmAction(
-      "Create new sandbox keys?",
-      "Your current sandbox keys stop working straight away. Update the script tag on your test site and any server code that uses the secret key.",
-      "Create new keys",
-    );
+    const ok = noLiveKeys
+      ? await confirmAction(
+          "Create your live keys?",
+          "Live keys take real payments. Put the public key in your website's script tag and keep the secret key on your server only.",
+          "Create live keys",
+        )
+      : await confirmAction(
+          `Create new ${label} keys?`,
+          `Your current ${label} keys stop working straight away. Update the script tag on your ${mode === "live" ? "website" : "test site"} and any server code that uses the secret key.`,
+          "Create new keys",
+        );
     if (!ok) return;
     setBusy(true);
     try {
-      const res = await api<{ publicKey: string; secretKey: string }>("/v1/merchant/keys/roll", { body: { mode: "test" } });
+      const res = await api<{ publicKey: string; secretKey: string }>("/v1/merchant/keys/roll", { body: { mode } });
       setKeys(await api<ApiKeyView[]>("/v1/merchant/keys"));
       setRevealed(res);
     } catch (e) {
@@ -481,33 +492,34 @@ export function KeysCard() {
       <div className="d-card d-card-body mb-3">
         <h4 className="mb-1">Script tag</h4>
         <p className="fs-14">Paste before <code className="pv-inline">&lt;/body&gt;</code> on your website. It powers every PennyVault product you turn on.</p>
-        <CopyCode code={widgetSnippet(test?.publicKey ?? "pk_test_...")} />
+        <CopyCode code={widgetSnippet(current?.publicKey ?? `pk_${mode}_...`)} />
         <Link href="/docs#install" className="d-link fs-14 d-inline-block mt-3">Platform guides <i className="fa-regular fa-arrow-right"></i></Link>
       </div>
       <div className="d-card d-card-body">
         <div className="d-flex align-items-center justify-content-between gap-2 mb-3">
           <h4 className="mb-0">API keys</h4>
           {canRoll && (
-            <button type="button" className="d-btn sm" onClick={() => void roll()} disabled={busy || !test}>
-              <i className="fa-regular fa-rotate"></i> New keys
+            <button type="button" className={`d-btn sm${noLiveKeys ? " primary" : ""}`} onClick={() => void roll()} disabled={busy || keys === null}>
+              <i className={`fa-regular ${noLiveKeys ? "fa-key" : "fa-rotate"}`}></i> {noLiveKeys ? "Create live keys" : "New keys"}
             </button>
           )}
         </div>
         {error && <p className="fs-14">{error}</p>}
+        {noLiveKeys && <p className="fs-14">Your business is approved. Create live keys to start taking real payments.</p>}
         <div className="d-field">
-          <label>Public key (sandbox)</label>
-          <div className="d-key"><span>{test?.publicKey ?? "Loading..."}</span></div>
+          <label>Public key ({label})</label>
+          <div className="d-key"><span>{current?.publicKey ?? (keys ? "Not created yet" : "Loading...")}</span></div>
         </div>
         <div className="d-field mb-0">
-          <label>Secret key (sandbox)</label>
-          <div className="d-key"><span>{test?.secretKeyHint ?? "Loading..."}</span></div>
+          <label>Secret key ({label})</label>
+          <div className="d-key"><span>{current?.secretKeyHint ?? (keys ? "Not created yet" : "Loading...")}</span></div>
           <div className="d-hint"><i className="fa-regular fa-triangle-exclamation me-1" style={{ color: "var(--d-amber)" }}></i>Never put your secret key in website code.</div>
         </div>
       </div>
 
       <Modal
         open={revealed !== null}
-        title="Your new sandbox keys"
+        title={`Your new ${label} keys`}
         onClose={() => {
           setRevealed(null);
           toast("New keys are active");

@@ -8,6 +8,58 @@ export const metadata: Metadata = {
   description: "PennyVault - zero-code installment payments infrastructure for high-ticket merchants.",
 };
 
+const SESSION_SAMPLE = `curl https://api.pennyvault.com/v1/sessions \\
+  -H "Authorization: Bearer sk_test_..." \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "item": { "name": "Toyota Corolla 2019", "priceKobo": "1250000000" },
+    "merchantRef": "ORDER-1029",
+    "returnUrl": "https://yourshop.com/orders/1029"
+  }'
+
+# → { "id": "cmx...", "checkoutUrl": "https://pay.pennyvault.com/checkout/cmx...", "plans": [...] }`;
+
+const SESSION_BUTTON = `<!-- the button for that checkout, on your page -->
+<div data-pennyvault data-session="cmx..."></div>
+
+<!-- or from an app: open checkoutUrl in a browser or WebView,
+     with "returnUrl": "myapp://pennyvault/done" -->`;
+
+const PLANS_SAMPLE = `# find the plan for your order
+curl "https://api.pennyvault.com/v1/plans?merchantRef=ORDER-1029" -H "Authorization: Bearer sk_test_..."
+
+# read one plan, or mark the item handed over
+curl https://api.pennyvault.com/v1/plans/<id> -H "Authorization: Bearer sk_test_..."
+curl -X POST https://api.pennyvault.com/v1/plans/<id>/release -H "Authorization: Bearer sk_test_..."`;
+
+const EVENT_SAMPLE = `POST /pennyvault/webhooks
+X-PennyVault-Event: payment.succeeded
+X-PennyVault-Event-Id: evt_3f9c0a...
+X-PennyVault-Signature: t=1734250000,v1=5f2c...e9
+
+{
+  "id": "evt_3f9c0a...",
+  "object": "event",
+  "type": "payment.succeeded",
+  "created": "2026-12-15T09:00:04.512Z",
+  "mode": "test",
+  "data": {
+    "payment": { "reference": "pv_in_...", "kind": "INSTALLMENT", "status": "SUCCESS", "amountKobo": "4320000", "sequence": 2 },
+    "plan": { "id": "cmx...", "status": "ACTIVE", "merchantRef": "ORDER-1029", "paidCount": 2, ... }
+  }
+}`;
+
+const VERIFY_SAMPLE = `import crypto from "node:crypto";
+
+// raw = the request body exactly as received (not re-encoded JSON)
+function fromPennyVault(raw, header, secret) {
+  const parts = Object.fromEntries(header.split(",").map((p) => p.trim().split("=")));
+  const expected = crypto.createHmac("sha256", secret).update(\`\${parts.t}.\${raw}\`).digest("hex");
+  const fresh = Math.abs(Date.now() / 1000 - Number(parts.t)) < 300; // 5 minutes
+  return fresh && !!parts.v1 && parts.v1.length === expected.length &&
+    crypto.timingSafeEqual(Buffer.from(parts.v1), Buffer.from(expected));
+}`;
+
 const CSV_SAMPLE = `date,outlet,amount,note
 2026-11-04,Lekki showroom,450000,Sofa set
 2026-11-04,Ikeja market stall,62000,Daily total
@@ -112,12 +164,16 @@ export default function DocsPage() {
             <div className="col-lg-6">
               <div className="pv-card h-100">
                 <h4>Webhook events</h4>
-                <p>Add your endpoint in Dashboard → Settings and we&apos;ll send:</p>
+                <p>Add your endpoint in Dashboard → Settings → Webhooks and we&apos;ll send:</p>
                 <ul className="pv-checks mb-0">
-                  <li><i className="fa-regular fa-check"></i><span><code className="pv-inline">installment.created</code> - a customer started a payment plan</span></li>
-                  <li><i className="fa-regular fa-check"></i><span><code className="pv-inline">payment.successful</code> - an installment payment went through</span></li>
+                  <li><i className="fa-regular fa-check"></i><span><code className="pv-inline">plan.created</code> - a customer paid the first installment and the plan started</span></li>
+                  <li><i className="fa-regular fa-check"></i><span><code className="pv-inline">payment.succeeded</code> - any payment on a plan went through</span></li>
+                  <li><i className="fa-regular fa-check"></i><span><code className="pv-inline">payment.failed</code> - an automatic monthly charge was declined</span></li>
+                  <li><i className="fa-regular fa-check"></i><span><code className="pv-inline">plan.completed</code> - the last payment was made</span></li>
+                  <li><i className="fa-regular fa-check"></i><span><code className="pv-inline">plan.paid_off</code> - the customer paid everything off early</span></li>
+                  <li><i className="fa-regular fa-check"></i><span><code className="pv-inline">plan.defaulted</code> - payments stayed late past your grace days</span></li>
+                  <li><i className="fa-regular fa-check"></i><span><code className="pv-inline">plan.cancelled</code> - you cancelled the plan</span></li>
                 </ul>
-                {/* TODO: add remaining webhook events once the backend defines them */}
               </div>
             </div>
             <div className="col-lg-6">
@@ -131,6 +187,42 @@ export default function DocsPage() {
                   <li><i className="fa-regular fa-check"></i>Toggle switched to live mode</li>
                 </ul>
               </div>
+            </div>
+          </div>
+
+          <div className="row g-5 mt-1" id="server-api">
+            <div className="col-lg-5">
+              <h3>Server API: prices your server decides</h3>
+              <p>For the strongest price protection, or for prices that only your system knows (cars, custom orders), create the checkout from your server with your <b>secret key</b>. The buyer can&apos;t change the price, because it never comes from the page.</p>
+              <ul className="pv-checks">
+                <li><i className="fa-regular fa-check"></i><span><code className="pv-inline">POST /v1/sessions</code> - a checkout for a catalog item (<code className="pv-inline">product</code>) or any item and price (<code className="pv-inline">item</code>). It lasts 60 minutes by default (<code className="pv-inline">expiresInMinutes</code>, up to a day)</span></li>
+                <li><i className="fa-regular fa-check"></i><span><code className="pv-inline">GET /v1/sessions/:id</code> - its status, and the plan once paid</span></li>
+                <li><i className="fa-regular fa-check"></i><span><code className="pv-inline">GET /v1/plans?merchantRef=</code> and <code className="pv-inline">GET /v1/plans/:id</code> - find and read plans</span></li>
+                <li><i className="fa-regular fa-check"></i><span><code className="pv-inline">POST /v1/plans/:id/release</code> - you handed the item over</span></li>
+              </ul>
+              <p className="mb-0">Money is always in kobo, as a string. Your secret key sets the mode: <code className="pv-inline">sk_test_</code> for sandbox, <code className="pv-inline">sk_live_</code> for real payments. Never put it in a web page or an app.</p>
+            </div>
+            <div className="col-lg-7">
+              <CopyCode code={SESSION_SAMPLE} />
+              <div className="mt-3"><CopyCode code={SESSION_BUTTON} /></div>
+              <div className="mt-3"><CopyCode code={PLANS_SAMPLE} /></div>
+            </div>
+          </div>
+
+          <div className="row g-5 mt-1" id="webhooks">
+            <div className="col-lg-5">
+              <h3>Webhooks: signed, retried, in order of what happened</h3>
+              <p>Each event is a JSON POST to your endpoint. Answer with any 2xx status within 10 seconds, then do the slow work. If your server is down we try again after 1 minute, 5 minutes, 30 minutes, 2 hours, 6 hours and 24 hours.</p>
+              <ul className="pv-checks mb-0">
+                <li><i className="fa-regular fa-check"></i><span><b>Check the signature</b> with your endpoint&apos;s signing secret (Settings → Webhooks). <code className="pv-inline">v1</code> is an HMAC-SHA256 of <code className="pv-inline">&lt;t&gt;.&lt;body&gt;</code>.</span></li>
+                <li><i className="fa-regular fa-check"></i><span><b>Refuse old events</b>: <code className="pv-inline">t</code> more than 5 minutes ago.</span></li>
+                <li><i className="fa-regular fa-check"></i><span><b>Skip repeats</b>: an event keeps its <code className="pv-inline">id</code> on every retry.</span></li>
+                <li><i className="fa-regular fa-check"></i><span>The <code className="pv-inline">plan</code> in every event is the same object <code className="pv-inline">GET /v1/plans/:id</code> returns.</span></li>
+              </ul>
+            </div>
+            <div className="col-lg-7">
+              <CopyCode code={EVENT_SAMPLE} />
+              <div className="mt-3"><CopyCode code={VERIFY_SAMPLE} /></div>
             </div>
           </div>
         </div>

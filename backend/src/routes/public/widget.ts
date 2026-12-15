@@ -5,7 +5,7 @@ import { config } from '../../config';
 import { AppError, notFound } from '../../lib/errors';
 import { rateLimit } from '../../lib/ratelimit';
 import { onAllowedSite } from '../../lib/safe-fetch';
-import { quoteAll, type Quote } from '../../services/quote';
+import { QuoteError, quoteAll, type Quote } from '../../services/quote';
 import { rulesForItem } from '../../services/plan-options';
 import { buildAgreement } from '../../services/agreement';
 import { loadWidgetKey, resolveItem, storeUnavailable, type WidgetKey } from '../../services/widget-resolve';
@@ -16,6 +16,7 @@ import { loadWidgetKey, resolveItem, storeUnavailable, type WidgetKey } from '..
  *
  *   GET  /v1/widget/config?key=pk_...          store name, plan lengths, limits
  *   POST /v1/widget/resolve?key=pk_...         { product?, pageUrl, hint? } → item + plans, or why not
+ *   POST /v1/widget/session/:id?key=pk_...     { pageUrl } → a session the store's server made (data-session)
  *   POST /v1/checkout/sessions?key=pk_...      same body → a 30-minute checkout session
  *   GET  /v1/checkout/sessions/:id?tenure=     what the checkout page shows (item, plans, agreement)
  *
@@ -132,6 +133,53 @@ widgetRouter.post('/resolve', async (req, res) => {
   });
 });
 
+/**
+ * A button for a checkout the store's server already made (POST /v1/sessions, then
+ * <div data-pennyvault data-session="<id>">). The price is the server's: nothing from the page is
+ * used. Works for "server sessions only" stores, which is what they are for.
+ */
+widgetRouter.post('/session/:id', async (req, res) => {
+  const w = widget(res);
+  await rateLimit(`widget:${w.key.id}:${req.ip}`, 120, 60);
+  const { pageUrl } = z.object({ pageUrl: z.string().trim().url().max(1000) }).parse(req.body);
+  const blocked = storeUnavailable(w);
+  if (blocked && blocked !== 'server_sessions_only') {
+    res.json({ available: false, reason: blocked, message: "This store's installments are not available right now." });
+    return;
+  }
+  const s = await db.checkoutSession.findFirst({ where: { id: req.params.id, merchantId: w.merchant.id, mode: w.mode, source: 'server' }, include: { product: true } });
+  if (!s) {
+    res.json({ available: false, reason: 'unknown_session', message: "This checkout isn't valid. Refresh the page." });
+    return;
+  }
+  if (!(s.status === 'OPEN' || s.status === 'VERIFIED') || s.expiresAt < new Date()) {
+    res.json({ available: false, reason: 'session_closed', message: 'This checkout has expired or is already paid. Refresh the page.' });
+    return;
+  }
+  let quotes: Quote[];
+  try {
+    quotes = quoteAll({ rules: rulesForItem(w.rules, s.product?.planOptions ?? null), fees: { pvFeeBps: w.merchant.pvFeeBps, pvFeeCapKobo: w.merchant.pvFeeCapKobo }, currency: s.currency }, s.priceKobo);
+  } catch (e) {
+    if (!(e instanceof QuoteError)) throw e;
+    quotes = [];
+  }
+  if (!quotes.length) {
+    res.json({ available: false, reason: 'no_plans', message: 'No installment plan fits this price.' });
+    return;
+  }
+  // The page the button is on: where the checkout overlay sends its messages.
+  if (!s.pageUrl && onAllowedSite(pageUrl, w.merchant.allowedDomains)) {
+    await db.checkoutSession.update({ where: { id: s.id }, data: { pageUrl } });
+  }
+  res.json({
+    available: true,
+    item: { name: s.itemName, variantName: null, imageUrl: s.itemImageUrl, priceKobo: s.priceKobo, currency: s.currency, source: 'server' },
+    from: cheapest(quotes),
+    plans: quotes.map(publicQuote),
+    checkoutUrl: `${config.CHECKOUT_URL}/checkout/${s.id}`,
+  });
+});
+
 // ---------------------------------------------------------------- checkout sessions
 
 checkoutRouter.options('/sessions', widgetAccess);
@@ -195,7 +243,10 @@ checkoutRouter.get('/sessions/:id', async (req, res) => {
       currency: s.currency,
       priceFromPage: s.priceFromPage,
       expiresAt: s.expiresAt,
-      returnUrl: s.pageUrl,
+      // where "Back to the store" goes (the store's server may give an app link), and the page
+      // that framed the checkout (where the overlay's messages go)
+      returnUrl: s.returnUrl ?? s.pageUrl,
+      pageUrl: s.pageUrl,
     },
     store: {
       name: s.merchant.businessName,

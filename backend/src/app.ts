@@ -23,6 +23,8 @@ import { sandboxRouter } from './routes/public/sandbox';
 import { payRouter } from './routes/public/pay';
 import { portalRouter } from './routes/public/portal';
 import { paystackWebhookRouter } from './routes/webhooks/paystack';
+import { merchantWebhooksRouter } from './routes/merchant/webhooks';
+import { serverApiRouter } from './routes/api/server';
 import './jobs/handlers'; // so queued jobs can also run inline (no Redis)
 
 export function buildApp() {
@@ -66,6 +68,7 @@ export function buildApp() {
     merchantPlansRouter,
     merchantCustomersRouter,
     merchantSandboxRouter,
+    merchantWebhooksRouter,
   );
 
   // Public: the script tag on merchants' websites, and the checkout page. Their own CORS (allowed websites only).
@@ -78,6 +81,9 @@ export function buildApp() {
   app.use('/v1/portal', requireJson, portalRouter);
   // Development only: the mock pay page (answers 404 unless PAYSTACK_MOCK=true).
   app.use('/v1/sandbox', sandboxRouter);
+  // The merchant server API (secret key, no cookies, so no JSON-only rule). Last: its routes are
+  // /v1/sessions and /v1/plans.
+  app.use('/v1', serverApiRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

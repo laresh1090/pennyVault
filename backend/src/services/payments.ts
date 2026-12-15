@@ -42,6 +42,7 @@ import {
 import { subaccountFor } from './subaccounts';
 import { notify } from './notifications';
 import { nextRetryAt, termsOf } from './collections-rules';
+import { emitPaymentEvent, emitPlanEvent } from './merchant-webhooks';
 import { cardLabel, loadFullPlan, RELEASE_BUYER, RELEASE_STORE, sendCardChanged, sendChargeFailed, sendInstallmentReceipt, sendPlanCompleted } from './plan-emails';
 import { payoffQuote, type PayoffInstallment } from './portal-rules';
 
@@ -260,6 +261,8 @@ async function completeFirstInstallment(txn: Transaction, v: Verified): Promise<
   logger.info({ planId: result.planId, reference: txn.paystackRef }, '✅ plan created');
   await audit({ actorType: 'SYSTEM', merchantId: session.merchantId, action: 'plan.created', targetType: 'plan', targetId: result.planId, after: { reference: txn.paystackRef, tenure: q.tenure } });
   await sendPlanEmails(result, q, txn, v).catch((err) => logger.error({ err, planId: result.planId }, 'plan emails could not be queued'));
+  await emitPlanEvent('plan.created', { id: result.planId, merchantId: session.merchantId, mode: txn.mode });
+  await emitPaymentEvent('payment.succeeded', { ...txn, id: result.txnId, planId: result.planId });
   return { outcome: 'completed', planId: result.planId };
 }
 
@@ -398,6 +401,8 @@ async function completeInstallment(txn: Transaction, v: Verified): Promise<Confi
   } catch (err) {
     logger.error({ err, planId: plan.id }, 'payment emails could not be queued');
   }
+  await emitPaymentEvent('payment.succeeded', { ...txn, planId: plan.id });
+  if (result.status === 'COMPLETED') await emitPlanEvent('plan.completed', plan);
   return { outcome: 'completed', planId: plan.id };
 }
 
@@ -429,6 +434,7 @@ export async function installmentChargeFailed(txnId: string): Promise<void> {
   } catch (err) {
     logger.error({ err, planId }, 'charge failed email could not be queued');
   }
+  await emitPaymentEvent('payment.failed', txn);
 }
 
 // ---------------------------------------------------------------- payoff (customer portal)
@@ -522,6 +528,8 @@ async function completePayoff(txn: Transaction, v: Verified): Promise<ConfirmOut
   } catch (err) {
     logger.error({ err, planId: plan.id }, 'payoff emails could not be queued');
   }
+  await emitPaymentEvent('payment.succeeded', { ...txn, planId: plan.id });
+  await emitPlanEvent('plan.paid_off', plan, { extra: { discountKobo: result.q.discountKobo } });
   return { outcome: 'completed', planId: plan.id };
 }
 

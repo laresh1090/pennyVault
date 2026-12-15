@@ -1,0 +1,202 @@
+import { Router, type RequestHandler } from 'express';
+import { z } from 'zod';
+import type { ApiKey, Merchant, PlanRules, Prisma } from '@prisma/client';
+import { db } from '../../db';
+import { config } from '../../config';
+import { sha256 } from '../../lib/crypto';
+import { AppError, notFound } from '../../lib/errors';
+import { rateLimit } from '../../lib/ratelimit';
+import { apiPlan, apiPlanInclude } from '../../services/api-views';
+import { releaseItem } from '../../services/plan-actions';
+import { resolveForDashboard } from '../../services/widget-resolve';
+import { publicQuote } from '../public/widget';
+
+/**
+ * The merchant server API: called from the store's own server with its SECRET key.
+ *
+ *   POST /v1/sessions                    create a checkout with a price the store's server sets
+ *   GET  /v1/sessions/:id                its status (and the plan, once paid)
+ *   GET  /v1/plans?merchantRef=&status=&limit=&startingAfter=
+ *   GET  /v1/plans/:id
+ *   POST /v1/plans/:id/release           the store handed the item over
+ *
+ * Auth: "Authorization: Bearer sk_test_..." (or sk_live_...). The key decides the store and the
+ * mode. There are no CORS headers: a browser can't call these, and the secret key must never be
+ * in a web page or an app.
+ */
+export const serverApiRouter = Router();
+
+declare global {
+  // eslint-disable-next-line @typescript-eslint/no-namespace
+  namespace Express {
+    interface Request {
+      apiKey?: ApiKey;
+      apiRules?: PlanRules | null;
+    }
+  }
+}
+
+const SECRET = /^Bearer (sk_(?:test|live)_[A-Za-z0-9]{20,64})$/;
+
+export const requireSecretKey: RequestHandler = async (req, _res, next) => {
+  const m = SECRET.exec(req.get('authorization') ?? '');
+  if (!m) throw new AppError(401, 'invalid_key', 'Send your secret key: "Authorization: Bearer sk_test_..."');
+  const key = await db.apiKey.findUnique({ where: { secretKeyHash: sha256(m[1]) }, include: { merchant: { include: { rules: true } } } });
+  if (!key || key.revokedAt) throw new AppError(401, 'invalid_key', 'This secret key is not valid. Find your current keys in the dashboard (Settings → Integration).');
+  const { merchant, ...apiKey } = key;
+  if (merchant.status === 'SUSPENDED' || merchant.status === 'REJECTED') throw new AppError(403, 'forbidden', 'This business account is not active.');
+  if (key.mode === 'LIVE' && !merchant.liveEnabled) throw new AppError(403, 'forbidden', 'Live mode is not enabled for this business yet.');
+  await rateLimit(`api:${key.id}`, 300, 60);
+  const { rules, ...plain } = merchant;
+  req.apiKey = apiKey;
+  req.merchant = plain as Merchant;
+  req.apiRules = rules;
+  req.mode = key.mode;
+  next();
+};
+
+const ctx = (req: Parameters<RequestHandler>[0]) => ({ merchant: req.merchant!, mode: req.mode!, key: req.apiKey!, rules: req.apiRules ?? null });
+
+// ---------------------------------------------------------------- sessions
+
+/** Where the buyer goes back to: a web page, or an app (myapp://...). Never javascript: or data:. */
+const returnUrl = z
+  .string()
+  .trim()
+  .max(500)
+  .refine((v) => {
+    const scheme = /^([a-z][a-z0-9+.-]{1,30}):/i.exec(v)?.[1]?.toLowerCase();
+    if (!scheme || ['javascript', 'data', 'vbscript', 'file', 'blob', 'about'].includes(scheme)) return false;
+    if (scheme === 'http' || scheme === 'https') return URL.canParse(v);
+    return true;
+  }, 'Use an https:// address, or your app\'s own link (myapp://...)');
+
+const kobo = z
+  .union([z.string().trim().regex(/^\d{1,15}$/, 'Whole kobo, as digits'), z.number().int().positive().max(Number.MAX_SAFE_INTEGER)])
+  .transform((v) => BigInt(v))
+  .refine((v) => v > 0n, 'Must be more than 0');
+
+const sessionBody = z
+  .object({
+    /** a catalog item: its id or SKU */
+    product: z.string().trim().min(1).max(64).optional(),
+    /** or any item, with the price the store's server decides */
+    item: z.object({ name: z.string().trim().min(1).max(160), priceKobo: kobo, imageUrl: z.string().trim().url().max(500).optional() }).optional(),
+    merchantRef: z.string().trim().min(1).max(100).optional(),
+    returnUrl: returnUrl.optional(),
+    expiresInMinutes: z.number().int().min(5).max(1440).default(60),
+  })
+  .refine((b) => Boolean(b.product) !== Boolean(b.item), { message: 'Send either product or item, not both', path: ['product'] });
+
+const sessionStatus = (s: { status: string; expiresAt: Date }) => ((s.status === 'OPEN' || s.status === 'VERIFIED') && s.expiresAt < new Date() ? 'EXPIRED' : s.status);
+
+serverApiRouter.post('/sessions', requireSecretKey, async (req, res) => {
+  const { merchant, mode, rules } = ctx(req);
+  if (!rules) throw new AppError(422, 'not_enabled', "Set up installments in the dashboard first.");
+  const body = sessionBody.parse(req.body);
+
+  let resolveInput: { productId: string } | { name: string; priceKobo: bigint };
+  if (body.product) {
+    const p = await db.product.findFirst({ where: { merchantId: merchant.id, OR: [{ id: body.product }, { sku: body.product }] }, select: { id: true } });
+    if (!p) throw new AppError(422, 'unknown_product', "This item isn't in your installment catalog.");
+    resolveInput = { productId: p.id };
+  } else {
+    resolveInput = { name: body.item!.name, priceKobo: body.item!.priceKobo };
+  }
+  // The same checks as checkout from a web page (store set up, limits, plan lengths), except that
+  // "server sessions only" is exactly what this is.
+  const r = await resolveForDashboard({ merchant, rules, mode }, resolveInput);
+  if (!r.ok) throw new AppError(422, r.reason, r.message);
+
+  const s = await db.checkoutSession.create({
+    data: {
+      merchantId: merchant.id,
+      mode,
+      source: 'server',
+      productId: r.item.productId,
+      itemName: r.item.variantName ? `${r.item.name} (${r.item.variantName})` : r.item.name,
+      itemImageUrl: body.item?.imageUrl ?? r.item.imageUrl,
+      priceKobo: r.item.priceKobo,
+      currency: r.item.currency,
+      priceFromPage: false,
+      merchantRef: body.merchantRef ?? null,
+      returnUrl: body.returnUrl ?? null,
+      expiresAt: new Date(Date.now() + body.expiresInMinutes * 60_000),
+    },
+  });
+  res.status(201).json({
+    id: s.id,
+    object: 'checkout_session',
+    status: s.status,
+    mode: mode === 'LIVE' ? 'live' : 'test',
+    checkoutUrl: `${config.CHECKOUT_URL}/checkout/${s.id}`,
+    expiresAt: s.expiresAt,
+    merchantRef: s.merchantRef,
+    returnUrl: s.returnUrl,
+    item: { name: s.itemName, productId: s.productId, priceKobo: s.priceKobo, currency: s.currency, imageUrl: s.itemImageUrl },
+    plans: r.quotes.map(publicQuote),
+  });
+});
+
+serverApiRouter.get('/sessions/:id', requireSecretKey, async (req, res) => {
+  const { merchant, mode } = ctx(req);
+  const s = await db.checkoutSession.findFirst({ where: { id: req.params.id, merchantId: merchant.id, mode }, include: { plan: { select: { id: true } } } });
+  if (!s) throw notFound('Checkout session');
+  res.json({
+    id: s.id,
+    object: 'checkout_session',
+    status: sessionStatus(s),
+    mode: mode === 'LIVE' ? 'live' : 'test',
+    checkoutUrl: `${config.CHECKOUT_URL}/checkout/${s.id}`,
+    expiresAt: s.expiresAt,
+    merchantRef: s.merchantRef,
+    returnUrl: s.returnUrl,
+    item: { name: s.itemName, productId: s.productId, priceKobo: s.priceKobo, currency: s.currency, imageUrl: s.itemImageUrl },
+    tenure: s.tenure,
+    planId: s.plan?.id ?? null,
+  });
+});
+
+// ---------------------------------------------------------------- plans
+
+const listQuery = z.object({
+  merchantRef: z.string().trim().min(1).max(100).optional(),
+  status: z.enum(['ACTIVE', 'OVERDUE', 'DEFAULTED', 'COMPLETED', 'PAID_OFF', 'CANCELLED']).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  startingAfter: z.string().trim().min(1).max(40).optional(),
+});
+
+serverApiRouter.get('/plans', requireSecretKey, async (req, res) => {
+  const { merchant, mode } = ctx(req);
+  const q = listQuery.parse(req.query);
+  const where: Prisma.PlanWhereInput = { merchantId: merchant.id, mode, ...(q.merchantRef ? { merchantRef: q.merchantRef } : {}), ...(q.status ? { status: q.status } : {}) };
+  if (q.startingAfter) {
+    const after = await db.plan.findFirst({ where: { id: q.startingAfter, merchantId: merchant.id, mode }, select: { id: true } });
+    if (!after) throw new AppError(400, 'invalid_input', 'startingAfter is not one of your plans.');
+  }
+  const rows = await db.plan.findMany({
+    where,
+    include: apiPlanInclude,
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    take: q.limit + 1,
+    ...(q.startingAfter ? { cursor: { id: q.startingAfter }, skip: 1 } : {}),
+  });
+  res.json({ object: 'list', data: rows.slice(0, q.limit).map(apiPlan), hasMore: rows.length > q.limit });
+});
+
+async function loadPlan(req: Parameters<RequestHandler>[0], id: string) {
+  const { merchant, mode } = ctx(req);
+  const p = await db.plan.findFirst({ where: { id, merchantId: merchant.id, mode }, include: apiPlanInclude });
+  if (!p) throw notFound('Plan');
+  return p;
+}
+
+serverApiRouter.get('/plans/:id', requireSecretKey, async (req, res) => {
+  res.json(apiPlan(await loadPlan(req, req.params.id)));
+});
+
+serverApiRouter.post('/plans/:id/release', requireSecretKey, async (req, res) => {
+  const { merchant, mode, key } = ctx(req);
+  await releaseItem({ merchantId: merchant.id, mode }, req.params.id, { userId: key.id, type: 'API_KEY', ip: req.ip });
+  res.json(apiPlan(await loadPlan(req, req.params.id)));
+});

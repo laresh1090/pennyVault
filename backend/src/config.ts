@@ -40,6 +40,8 @@ const schema = z
 
     // Development only: let our server read product pages on localhost (the demo shop). Never in production.
     DISCOVERY_ALLOW_PRIVATE: bool,
+    // Development only: let merchant webhooks go to http://localhost (a test server). Never in production.
+    WEBHOOKS_ALLOW_PRIVATE: bool,
 
     DEFAULT_PV_FEE_BPS: z.coerce.number().int().min(0).max(1000).default(150),
 
@@ -57,6 +59,7 @@ const schema = z
     if (c.NODE_ENV === 'production') {
       if (c.PAYSTACK_MOCK) ctx.addIssue({ code: 'custom', path: ['PAYSTACK_MOCK'], message: 'Not allowed in production' });
       if (c.DISCOVERY_ALLOW_PRIVATE) ctx.addIssue({ code: 'custom', path: ['DISCOVERY_ALLOW_PRIVATE'], message: 'Not allowed in production' });
+      if (c.WEBHOOKS_ALLOW_PRIVATE) ctx.addIssue({ code: 'custom', path: ['WEBHOOKS_ALLOW_PRIVATE'], message: 'Not allowed in production' });
       if (!c.REDIS_URL) ctx.addIssue({ code: 'custom', path: ['REDIS_URL'], message: 'Required in production' });
       if (c.WORKER_IN_API) ctx.addIssue({ code: 'custom', path: ['WORKER_IN_API'], message: 'Run the worker as its own process in production' });
     }

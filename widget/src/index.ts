@@ -8,6 +8,8 @@
  *   <div data-pennyvault data-product="SKU-or-id"></div> an item from the PennyVault catalog
  *   <div data-pennyvault data-price="180000" data-item="Rug"></div>   price on the page (only if the
  *                                                        store allows page prices; naira, not kobo)
+ *   <div data-pennyvault data-session="<id>"></div>      a checkout the store's server made with its
+ *                                                        secret key (POST /v1/sessions): its price only
  *   nothing at all: on a product page the button places itself under "Add to cart"
  *   <a href="#" data-pennyvault-portal>My installments</a>   the buyer's plans with THIS store
  *                                                        (overlay; a new tab on small screens)
@@ -45,6 +47,8 @@ interface Resolved {
   item?: { name: string; variantName: string | null; priceKobo: string; currency: string };
   from?: { tenure: number; monthlyChargeKobo: string };
   plans?: Plan[];
+  /** a server-made session (data-session): open this, no new session */
+  checkoutUrl?: string;
 }
 
 interface Hint {
@@ -216,6 +220,15 @@ interface Mount {
     async function refresh(m: Mount) {
       const cfg = await getConfig();
       if (!cfg) return;
+      const session = m.el.dataset.session;
+      if (session) {
+        // the store's server set the price: "server sessions only" stores work here too
+        m.lastUrl = location.href;
+        const r = await post<Resolved>(`/v1/widget/session/${encodeURIComponent(session)}`, { pageUrl: location.href });
+        m.data = r.data ?? undefined;
+        draw(m, cfg);
+        return;
+      }
       if (!cfg.available) {
         m.data = { available: false, message: cfg.mode === 'test' ? 'Installments are not set up for this store yet.' : undefined };
         draw(m, cfg);
@@ -285,7 +298,7 @@ interface Mount {
       document.addEventListener('keydown', onKey);
     }
 
-    async function checkout(m: Mount | { el: HTMLElement; root?: ShadowRoot }) {
+    async function checkout(m: Mount | { el: HTMLElement; root?: ShadowRoot; data?: Resolved }) {
       const cfg = await getConfig();
       if (!cfg) return;
       checkoutOrigin = cfg.checkoutOrigin;
@@ -293,6 +306,12 @@ interface Mount {
       const err = m.root?.querySelector<HTMLElement>('.err') ?? null;
       // Small screens: a new tab. Open it now, while we still have the click, or browsers block it.
       const small = window.innerWidth < 480;
+      const ready = 'data' in m ? m.data?.checkoutUrl : undefined;
+      if (ready) {
+        if (!small) showOverlay(ready);
+        else if (!window.open(ready, '_blank')) location.href = ready; // pop-up blocked: go there
+        return;
+      }
       const tab = small ? window.open('', '_blank') : null;
       if (button) button.disabled = true;
       const r = await post<{ checkoutUrl: string; error?: { message: string } }>('/v1/checkout/sessions', requestBody(m.el));
@@ -407,8 +426,19 @@ interface Mount {
 
     w.PennyVault = {
       version: __PV_VERSION__,
-      /** Open checkout for a catalog item or a page price: PennyVault.open({ product: "SKU" }) */
-      open(opts: { product?: string; price?: string | number; item?: string; image?: string; ref?: string } = {}) {
+      /**
+       * Open checkout for a catalog item or a page price: PennyVault.open({ product: "SKU" }),
+       * or for a session the store's server made: PennyVault.open({ session: "<id>" }).
+       */
+      async open(opts: { product?: string; price?: string | number; item?: string; image?: string; ref?: string; session?: string } = {}) {
+        if (opts.session) {
+          const cfg = await getConfig();
+          if (!cfg) return;
+          checkoutOrigin = cfg.checkoutOrigin;
+          const r = await post<Resolved>(`/v1/widget/session/${encodeURIComponent(opts.session)}`, { pageUrl: location.href });
+          if (r.data?.checkoutUrl) return checkout({ el: document.createElement('div'), data: r.data });
+          return;
+        }
         const el = document.createElement('div');
         if (opts.product) el.dataset.product = opts.product;
         if (opts.price != null) el.dataset.price = String(opts.price);

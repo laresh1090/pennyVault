@@ -39,7 +39,10 @@ interface CheckoutData {
     currency: string;
     priceFromPage: boolean;
     expiresAt: string;
+    /** where "Back to the store" goes: a web page, or an app link (myapp://) */
     returnUrl: string | null;
+    /** the store page that opened the checkout (the overlay's messages go there) */
+    pageUrl: string | null;
   };
   store: { name: string; logoUrl: string | null; releasePolicy: ReleasePolicy; contact: string };
   terms: {
@@ -78,9 +81,11 @@ interface PayStarted {
 const STEP_TITLES = ["Choose your plan", "Your details"] as const;
 const EMPTY: Details = { firstName: "", lastName: "", email: "", phone: "" };
 
+/** A web page's origin ("https://shop.com"); null for anything else (an app link has none). */
 function safeOrigin(url: string): string | null {
   try {
-    return new URL(url).origin;
+    const u = new URL(url);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.origin : null;
   } catch {
     return null;
   }
@@ -190,7 +195,8 @@ export default function CheckoutView() {
     if (saved.details) setDetails(saved.details);
   }, [id]);
 
-  const returnOrigin = data?.session.returnUrl ? safeOrigin(data.session.returnUrl) : null;
+  const pageOf = data?.session.pageUrl ?? data?.session.returnUrl;
+  const returnOrigin = pageOf ? safeOrigin(pageOf) : null;
   const tell = useCallback(
     (type: string, extra: object = {}) => {
       if (framed && returnOrigin) window.parent.postMessage({ type, ...extra }, returnOrigin);
@@ -300,7 +306,7 @@ export default function CheckoutView() {
   const close = () => {
     const back = data?.session.returnUrl;
     if (framed) {
-      window.parent.postMessage({ type: "pv:close" }, (back && safeOrigin(back)) || "*");
+      window.parent.postMessage({ type: "pv:close" }, returnOrigin || "*");
     } else if (back) window.location.href = back;
     else window.history.back();
   };

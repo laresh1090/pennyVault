@@ -32,6 +32,7 @@ import { confirmPayment, installmentChargeFailed } from './payments';
 import { subaccountFor } from './subaccounts';
 import { cardExpiresBefore, chargeFor, graceExpired, reminderFor, termsOf } from './collections-rules';
 import { isInstallmentUnpaid, isPlanOpen, nextInstallmentStatus, nextPlanStatus, PLAN_OPEN, settlePlanStatus, type InstallmentStatus, type PlanStatus } from './plan-state';
+import { emitPlanEvent } from './merchant-webhooks';
 import { loadFullPlan, sendCardExpiring, sendMerchantDefaulted, sendMerchantOverdue, sendReminder } from './plan-emails';
 
 const open = [...PLAN_OPEN] as PlanStatus[];
@@ -266,6 +267,8 @@ export async function runOverdue(o: RunOptions = {}): Promise<{ overdue: number;
     const daysLate = daysBetween(oldest, on);
     await audit({ actorType: 'SYSTEM', merchantId: full.merchantId, action: 'plan.defaulted', targetType: 'plan', targetId: p.id, before: { status: 'OVERDUE' }, after: { status: 'DEFAULTED', daysLate } });
     await sendMerchantDefaulted(full, daysLate).catch((err) => logger.error({ err, planId: p.id }, 'defaulted email could not be queued'));
+    // a plan can catch up and default again later: one event per time it defaults
+    await emitPlanEvent('plan.defaulted', full, { key: `${p.id}:${formatDay(oldest)}`, extra: { daysLate } });
   }
   if (overdue || defaulted) logger.info({ overdue, defaulted, on: formatDay(on) }, 'collections: overdue');
   return { overdue, defaulted };

@@ -22,10 +22,13 @@ import { notify } from './notifications';
 import { refundableOf, type Scope } from './merchant-data';
 import { termsOf } from './collections-rules';
 import { loadFullPlan, reminderData, sendRefundFailed } from './plan-emails';
+import { emitPlanEvent } from './merchant-webhooks';
 
 export interface Actor {
+  /** the dashboard user, or the API key's id when type is API_KEY */
   userId: string;
   ip?: string;
+  type?: 'MERCHANT_USER' | 'API_KEY';
 }
 
 // ---------------------------------------------------------------- pure helpers
@@ -122,7 +125,7 @@ export async function releaseItem(s: Scope, id: string, actor: Actor) {
   if (p.releaseStatus === 'RELEASED') throw conflict('already_released', 'The item is already marked as released.');
   const updated = await db.plan.updateMany({ where: { id: p.id, releaseStatus: 'NOT_RELEASED' }, data: { releaseStatus: 'RELEASED' } });
   if (!updated.count) throw conflict('already_released', 'The item is already marked as released.');
-  await audit({ actorType: 'MERCHANT_USER', actorId: actor.userId, merchantId: s.merchantId, action: 'plan.released', targetType: 'plan', targetId: p.id, before: { releaseStatus: p.releaseStatus }, after: { releaseStatus: 'RELEASED', planStatus: p.status }, ip: actor.ip });
+  await audit({ actorType: actor.type ?? 'MERCHANT_USER', actorId: actor.userId, merchantId: s.merchantId, action: 'plan.released', targetType: 'plan', targetId: p.id, before: { releaseStatus: p.releaseStatus }, after: { releaseStatus: 'RELEASED', planStatus: p.status }, ip: actor.ip });
   return { releaseStatus: 'RELEASED' as const };
 }
 
@@ -270,6 +273,7 @@ export async function cancelPlan(s: Scope, id: string, input: { refundKobo: bigi
         contact: p.merchant.supportEmail ?? p.merchant.email,
       },
     }).catch((err) => logger.error({ err, planId: p.id }, 'cancel email could not be queued'));
+    await emitPlanEvent('plan.cancelled', p, { extra: { reason: input.reason, refundKobo: input.refundKobo } });
 
     return { status: to, refundedKobo: input.refundKobo, refunds: done.length };
   } finally {

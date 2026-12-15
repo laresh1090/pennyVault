@@ -26,7 +26,9 @@ export type JobName =
   | 'overdue.daily'
   | 'reminders.daily'
   | 'sessions.expire'
-  | 'cards.expiring';
+  | 'cards.expiring'
+  | 'webhook.deliver'
+  | 'webhooks.retry';
 
 type Scheduled = Record<string, never>;
 
@@ -40,6 +42,8 @@ export interface JobData {
   'reminders.daily': Scheduled;
   'sessions.expire': Scheduled;
   'cards.expiring': Scheduled;
+  'webhook.deliver': { deliveryId: string };
+  'webhooks.retry': Scheduled;
 }
 
 type Handler<N extends JobName> = (data: JobData[N]) => Promise<void>;
@@ -59,6 +63,9 @@ const ROUTES: Record<JobName, { queue: string; opts: JobsOptions }> = {
   'reminders.daily': { queue: 'scheduled', opts: daily },
   'sessions.expire': { queue: 'scheduled', opts: daily },
   'cards.expiring': { queue: 'scheduled', opts: daily },
+  // Merchant webhooks keep their own retry times in the database (merchant-webhooks.ts): one try per job.
+  'webhook.deliver': { queue: 'webhooks', opts: { attempts: 1 } },
+  'webhooks.retry': { queue: 'scheduled', opts: { attempts: 1 } },
 };
 
 /**
@@ -72,6 +79,7 @@ export const SCHEDULES: { name: JobName; cron: string }[] = [
   { name: 'reminders.daily', cron: '0 9 * * *' },
   { name: 'sessions.expire', cron: '5 * * * *' },
   { name: 'cards.expiring', cron: '0 10 1 * *' },
+  { name: 'webhooks.retry', cron: '* * * * *' },
 ];
 
 export const QUEUES = [...new Set(Object.values(ROUTES).map((r) => r.queue))];

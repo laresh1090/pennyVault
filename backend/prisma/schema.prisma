@@ -486,36 +486,45 @@ model WebhookEventIn {
   error       String?
 }
 
+/// A merchant's server address that receives our signed events (services/merchant-webhooks.ts).
 model WebhookEndpoint {
-  id         String            @id @default(cuid())
-  merchantId String
-  merchant   Merchant          @relation(fields: [merchantId], references: [id])
-  mode       Mode
-  url        String
-  secretEnc  String
-  events     String[]          @default([])
-  active     Boolean           @default(true)
-  createdAt  DateTime          @default(now())
-  deliveries WebhookDelivery[]
+  id          String            @id @default(cuid())
+  merchantId  String
+  merchant    Merchant          @relation(fields: [merchantId], references: [id])
+  mode        Mode
+  url         String
+  description String?
+  secretEnc   String // the signing secret (whsec_...), encrypted
+  events      String[]          @default([]) // empty = every event
+  active      Boolean           @default(true)
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @default(now()) @updatedAt
+  deliveries  WebhookDelivery[]
 
   @@index([merchantId, mode])
 }
 
+/// One event for one endpoint, and how sending it went. Retried on nextAttemptAt.
 model WebhookDelivery {
-  id           String          @id @default(cuid())
-  endpointId   String
-  endpoint     WebhookEndpoint @relation(fields: [endpointId], references: [id])
-  event        String
-  payload      Json
-  attempt      Int             @default(0)
-  status       String          @default("pending") // pending | delivered | failed
-  responseCode Int?
-  lastError    String?
-  createdAt    DateTime        @default(now())
-  updatedAt    DateTime        @updatedAt
+  id            String          @id @default(cuid())
+  endpointId    String
+  endpoint      WebhookEndpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+  eventId       String // evt_..., the same for every endpoint and every retry of one event
+  event         String
+  payload       Json // the exact event sent (id, type, created, mode, data)
+  attempt       Int             @default(0) // tries made so far
+  status        String          @default("pending") // pending | delivered | failed
+  responseCode  Int?
+  lastError     String?
+  durationMs    Int?
+  nextAttemptAt DateTime?
+  deliveredAt   DateTime?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
 
+  @@unique([endpointId, eventId])
   @@index([endpointId, createdAt])
-  @@index([status])
+  @@index([status, nextAttemptAt])
 }
 
 // ---------------------------------------------------------------- ADMIN + AUDIT

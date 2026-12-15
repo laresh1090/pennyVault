@@ -183,7 +183,13 @@ interface OneResponse {
   body: string;
 }
 
-function requestOnce(url: URL, address: string, opts: Required<Pick<SafeFetchOptions, 'timeoutMs' | 'maxBytes'>>): Promise<OneResponse> {
+interface Send {
+  method: 'POST';
+  headers: Record<string, string>;
+  body: string;
+}
+
+function requestOnce(url: URL, address: string, opts: Required<Pick<SafeFetchOptions, 'timeoutMs' | 'maxBytes'>>, send?: Send): Promise<OneResponse> {
   return new Promise((resolve, reject) => {
     const lib = url.protocol === 'https:' ? https : http;
     // Connect to the address we already checked, whatever DNS says now.
@@ -196,9 +202,11 @@ function requestOnce(url: URL, address: string, opts: Required<Pick<SafeFetchOpt
     const req = lib.request(
       url,
       {
-        method: 'GET',
+        method: send?.method ?? 'GET',
         lookup,
-        headers: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5', 'Accept-Encoding': 'identity' },
+        headers: send
+          ? { ...send.headers, 'Content-Length': String(Buffer.byteLength(send.body)), 'Accept-Encoding': 'identity' }
+          : { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5', 'Accept-Encoding': 'identity' },
         timeout: opts.timeoutMs,
       },
       (res) => {
@@ -234,7 +242,7 @@ function requestOnce(url: URL, address: string, opts: Required<Pick<SafeFetchOpt
     req.on('timeout', () => req.destroy(new FetchBlocked('timeout')));
     req.on('error', (e) => reject(e instanceof FetchBlocked ? e : new FetchBlocked('network', e.message)));
     req.on('close', () => clearTimeout(timer));
-    req.end();
+    req.end(send?.body);
   });
 }
 
@@ -283,4 +291,52 @@ export async function fetchMerchantPage(rawUrl: string, opts: SafeFetchOptions):
     if (!wanted.test(res.contentType)) throw new FetchBlocked('not_html');
     return { url: url.toString(), html: res.body };
   }
+}
+
+// ---------------------------------------------------------------- posting (merchant webhooks)
+
+export interface PostOptions {
+  /** development only: allow http://localhost and private addresses (a test server on your machine) */
+  allowPrivate?: boolean;
+  timeoutMs?: number;
+  /** for tests: replace DNS */
+  resolve?: (host: string) => Promise<string[]>;
+}
+
+export interface PostResult {
+  status: number;
+  /** the start of the answer, for the delivery log */
+  body: string;
+}
+
+/**
+ * POST a JSON body to a URL a merchant gave us (their webhook endpoint). The same protection as
+ * fetching pages: https only, every address public, connect to the checked address. Redirects are
+ * not followed: a 3xx comes back as the status. Throws FetchBlocked when nothing was sent.
+ */
+export async function postJson(rawUrl: string, body: string, headers: Record<string, string>, opts: PostOptions = {}): Promise<PostResult> {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    throw new FetchBlocked('bad_url');
+  }
+  if (url.username || url.password) throw new FetchBlocked('bad_url');
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new FetchBlocked('bad_url');
+  if (url.protocol === 'http:' && !(opts.allowPrivate && LOCAL.has(url.hostname))) throw new FetchBlocked('insecure');
+  const addresses = await checkedAddresses(url.hostname, { allowedOrigins: [], allowPrivate: opts.allowPrivate, resolve: opts.resolve });
+  const limits = { timeoutMs: opts.timeoutMs ?? 10_000, maxBytes: 64 * 1024 };
+  const send: Send = { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body };
+  for (const [i, address] of addresses.entries()) {
+    try {
+      const res = await requestOnce(url, address, limits, send);
+      return { status: res.status, body: res.body.slice(0, 500) };
+    } catch (e) {
+      const last = i === addresses.length - 1;
+      // the answer was too big: it still arrived, the size only matters for pages
+      if (e instanceof FetchBlocked && e.reason === 'too_large') return { status: 200, body: '' };
+      if (last || !(e instanceof FetchBlocked) || e.reason !== 'network') throw e;
+    }
+  }
+  throw new FetchBlocked('network');
 }

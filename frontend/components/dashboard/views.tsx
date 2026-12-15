@@ -10,6 +10,7 @@ import { PRODUCT_KEYS, PRODUCT_META, useDashboard } from "./dashboard-context";
 import { AgreementCard, DiscoveryCard, DomainsCard, InstallmentsRulesCard, KeysCard, PriceProtectionCard } from "./installments-settings";
 import { Empty, Head, Loading, ProductOff, Stat, Table, useLoad } from "./ui";
 import { InstallmentsNumbers, RecentActivity } from "./plan-views";
+import { WebhooksPane } from "./webhooks-settings";
 
 export { CustomersView, InstallmentsView, PayoutsView, SandboxView } from "./plan-views";
 
@@ -515,6 +516,7 @@ const SETTINGS_TABS = [
   { id: "business", label: "Business" },
   { id: "products", label: "Products" },
   { id: "integration", label: "Integration" },
+  { id: "webhooks", label: "Webhooks" },
   { id: "bank", label: "Bank account" },
 ] as const;
 type SettingsTab = (typeof SETTINGS_TABS)[number]["id"];
@@ -555,6 +557,7 @@ export function SettingsView() {
       {tab === "business" && <BusinessForm />}
       {tab === "products" && <ProductsPane />}
       {tab === "integration" && <IntegrationPane />}
+      {tab === "webhooks" && <WebhooksPane />}
       {tab === "bank" && <BankPane />}
     </>
   );

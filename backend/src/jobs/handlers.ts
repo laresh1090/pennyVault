@@ -6,6 +6,7 @@
 import { registerHandler } from './queue';
 import { processPaystackEvent } from '../services/paystack-events';
 import { sendNotification } from '../services/notifications';
+import { deliverWebhook, runWebhookRetries } from '../services/merchant-webhooks';
 import { chargeInstallment, expireSessions, runCollections, runOverdue, runReminders, runRetries, warnExpiringCards } from '../services/collections';
 
 registerHandler('paystack.event', ({ eventId }) => processPaystackEvent(eventId));
@@ -30,4 +31,10 @@ registerHandler('sessions.expire', async () => {
 });
 registerHandler('cards.expiring', async () => {
   await warnExpiringCards();
+});
+registerHandler('webhook.deliver', async ({ deliveryId }) => {
+  await deliverWebhook(deliveryId);
+});
+registerHandler('webhooks.retry', async () => {
+  await runWebhookRetries();
 });

@@ -190,6 +190,71 @@ export async function scheduleRepeatingJobs(): Promise<void> {
   logger.info(`[jobs] ${SCHEDULES.length} repeating jobs scheduled (Africa/Lagos)`);
 }
 
+// ---------------------------------------------------------------- failed jobs (staff console)
+
+export interface FailedJob {
+  queue: string;
+  id: string;
+  name: string;
+  data: unknown;
+  failedReason: string;
+  attemptsMade: number;
+  failedAt: Date | null;
+  createdAt: Date;
+}
+
+/** Jobs that used up their tries, newest first, `limit` per queue. Empty without Redis (jobs run inline). */
+export async function failedJobs(limit = 50): Promise<FailedJob[]> {
+  if (!queueEnabled()) return [];
+  const out: FailedJob[] = [];
+  for (const name of QUEUES) {
+    for (const j of await queueFor(name).getFailed(0, limit - 1)) {
+      if (!j?.id) continue;
+      out.push({
+        queue: name,
+        id: j.id,
+        name: j.name,
+        data: j.data,
+        failedReason: j.failedReason ?? '',
+        attemptsMade: j.attemptsMade,
+        failedAt: j.finishedOn ? new Date(j.finishedOn) : null,
+        createdAt: new Date(j.timestamp),
+      });
+    }
+  }
+  return out.sort((a, b) => (b.failedAt?.getTime() ?? 0) - (a.failedAt?.getTime() ?? 0));
+}
+
+/** Jobs waiting, running, failed... per queue (null without Redis). */
+export async function queueCounts(): Promise<Record<string, Record<string, number>> | null> {
+  if (!queueEnabled()) return null;
+  const out: Record<string, Record<string, number>> = {};
+  for (const name of QUEUES) out[name] = await queueFor(name).getJobCounts('waiting', 'active', 'delayed', 'failed', 'completed');
+  return out;
+}
+
+async function failedJob(queue: string, id: string) {
+  if (!queueEnabled() || !QUEUES.includes(queue)) return null;
+  const job = await queueFor(queue).getJob(id);
+  return job && (await job.isFailed()) ? job : null;
+}
+
+/** Run a failed job again (its tries start over). false if there is no such failed job. */
+export async function retryFailedJob(queue: string, id: string): Promise<boolean> {
+  const job = await failedJob(queue, id);
+  if (!job) return false;
+  await job.retry('failed');
+  return true;
+}
+
+/** Forget a failed job (it was handled another way). false if there is no such failed job. */
+export async function removeFailedJob(queue: string, id: string): Promise<boolean> {
+  const job = await failedJob(queue, id);
+  if (!job) return false;
+  await job.remove();
+  return true;
+}
+
 export async function closeQueues(): Promise<void> {
   await Promise.all([...queues.values()].map((q) => q.close()));
   queues.clear();

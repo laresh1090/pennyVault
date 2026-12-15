@@ -10,6 +10,8 @@
  *   GET  /reconciliation   POST /reconciliation/run
  *   GET  /audit
  *   GET  /flags   PUT /flags/:key
+ *
+ * People (staff, merchant teams, buyers): people.ts. Health, emails, refunds, settlements: ops.ts.
  */
 
 import { Router } from 'express';
@@ -31,6 +33,8 @@ import { merchantChecklist } from '../../services/views';
 import { approveMerchant, reactivateMerchant, rejectMerchant, setMerchantFee, suspendMerchant } from '../../services/review';
 import { reconcile } from '../../services/reconciliation';
 import { missingForReview } from '../../services/review-rules';
+import { adminPeopleRouter, adminSetupRouter } from './people';
+import { adminOpsRouter } from './ops';
 
 export const adminRouter = Router();
 
@@ -47,7 +51,8 @@ adminRouter.post('/auth/login', async (req, res) => {
 
   const admin = await db.adminUser.findUnique({ where: { email: body.email } });
   const passwordOk = await argon2.verify(admin?.passwordHash ?? (await dummyHash), body.password);
-  const codeOk = Boolean(admin && passwordOk && totpValid(body.totp, admin.totpSecretEnc));
+  // an invited person who hasn't opened their setup link has no password or authenticator yet
+  const codeOk = Boolean(admin?.totpSecretEnc && passwordOk && totpValid(body.totp, admin.totpSecretEnc));
   if (!admin || !admin.active || !codeOk) throw unauthorized('Email, password or authenticator code is incorrect.');
   // A code works once: someone who saw it can't sign in with it while it is still valid.
   if ((await redis.set(`admin-totp:${admin.id}:${body.totp}`, '1', 'EX', 120, 'NX')) !== 'OK') {
@@ -67,8 +72,13 @@ adminRouter.post('/auth/logout', async (req, res) => {
   res.json({ ok: true });
 });
 
+// A new staff member's setup link (public: they have no password yet).
+adminRouter.use(adminSetupRouter);
+
 // Everything below needs a signed-in admin.
 adminRouter.use(requireAdmin);
+adminRouter.use(adminPeopleRouter);
+adminRouter.use(adminOpsRouter);
 
 const adminView = (a: { id: string; email: string; name: string; role: Parameters<typeof adminPermissions>[0] }) => ({
   id: a.id,
@@ -89,15 +99,17 @@ const sum = (v: bigint | null | undefined) => v ?? 0n;
 adminRouter.get('/overview', adminCan('read'), async (_req, res) => {
   const since30 = new Date(Date.now() - 30 * 24 * 3_600_000);
   const week = new Date(Date.now() - 7 * 24 * 3_600_000);
-  const [byStatus, live, volume, volume30, review, failedHooks, failedEmails, runs] = await Promise.all([
+  const [byStatus, live, volume, volume30, review, failedHooks, failedEmails, runs, feesOwed] = await Promise.all([
     db.merchant.groupBy({ by: ['status'], _count: { _all: true } }),
     db.merchant.count({ where: { liveEnabled: true } }),
-    db.transaction.aggregate({ where: { mode: 'LIVE', status: { in: ['SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED'] } }, _sum: { amountKobo: true, pvFeeKobo: true, paystackFeeKobo: true } }),
-    db.transaction.aggregate({ where: { mode: 'LIVE', status: { in: ['SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED'] }, paidAt: { gte: since30 } }, _sum: { amountKobo: true, pvFeeKobo: true } }),
+    // through Paystack only; payments stores recorded by hand are on the Settlements page
+    db.transaction.aggregate({ where: { mode: 'LIVE', manual: false, status: { in: ['SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED'] } }, _sum: { amountKobo: true, pvFeeKobo: true, paystackFeeKobo: true } }),
+    db.transaction.aggregate({ where: { mode: 'LIVE', manual: false, status: { in: ['SUCCESS', 'PARTIALLY_REFUNDED', 'REFUNDED'] }, paidAt: { gte: since30 } }, _sum: { amountKobo: true, pvFeeKobo: true } }),
     db.transaction.groupBy({ by: ['mode'], where: { needsReview: true }, _count: { _all: true } }),
     db.webhookDelivery.count({ where: { status: 'failed', createdAt: { gte: week } } }),
     db.notification.count({ where: { status: 'failed', createdAt: { gte: week } } }),
     db.reconciliationRun.findMany({ orderBy: { createdAt: 'desc' }, take: 2 }),
+    db.transaction.aggregate({ where: { mode: 'LIVE', manual: true, status: 'SUCCESS', feeCollectedAt: null }, _sum: { pvFeeKobo: true }, _count: { _all: true } }),
   ]);
   const statuses = Object.fromEntries(byStatus.map((s) => [s.status, s._count._all]));
   res.json({
@@ -111,6 +123,7 @@ adminRouter.get('/overview', adminCan('read'), async (_req, res) => {
     },
     paymentsNeedingReview: Object.fromEntries(review.map((r) => [r.mode.toLowerCase(), r._count._all])),
     lastWeek: { failedWebhookDeliveries: failedHooks, failedEmails },
+    offlineFeesOwed: { kobo: sum(feesOwed._sum.pvFeeKobo), payments: feesOwed._count._all },
     reconciliation: runs.map(runView),
   });
 });
@@ -289,6 +302,7 @@ adminRouter.get('/transactions', adminCan('read'), async (req, res) => {
       merchant: t.merchant.businessName,
       customer: { name: `${t.customer.firstName} ${t.customer.lastName}`.trim(), email: t.customer.email },
       planId: t.planId,
+      offline: t.manual,
       needsReview: t.needsReview,
       reviewNote: t.reviewNote,
       failureReason: t.failureReason,

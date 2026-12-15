@@ -20,6 +20,7 @@ export const WEBHOOK_EVENTS = [
   'plan.created',
   'payment.succeeded',
   'payment.failed',
+  'payment.voided',
   'plan.completed',
   'plan.paid_off',
   'plan.defaulted',

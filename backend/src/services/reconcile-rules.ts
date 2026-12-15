@@ -47,3 +47,12 @@ export const STALE_AFTER_MS = 2 * 3_600_000;
 export function isAbandoned(createdAt: Date, now: Date): boolean {
   return now.getTime() - createdAt.getTime() >= ABANDON_AFTER_MS;
 }
+
+/** Run fn over items, at most `limit` at a time (Paystack calls in parallel, but not too many). */
+export async function eachLimit<T>(items: readonly T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) await fn(items[next++]);
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+}

@@ -7,11 +7,12 @@
  * store). Payments use Transaction amounts (what the card was charged, convenience fee included).
  */
 
-import type { InstallmentStatus, Mode, PlanStatus, Prisma, TxnKind, TxnStatus } from '@prisma/client';
+import type { InstallmentStatus, Mode, PlanStatus, Prisma, Transaction, TxnKind, TxnStatus } from '@prisma/client';
 import { db } from '../db';
 import { addDays, formatDay, today } from '../lib/dates';
 import { formatMoney } from '../lib/format';
 import { INSTALLMENT_UNPAID, PLAN_OPEN } from './plan-state';
+import { offlineMethodOf, voidDeadline } from './offline-rules';
 
 export interface Scope {
   merchantId: string;
@@ -324,14 +325,31 @@ export function paymentRow(t: Prisma.TransactionGetPayload<{ include: { installm
     failureReason: t.failureReason,
     needsReview: t.needsReview,
     reviewNote: t.reviewNote,
+    offline: t.manual ? offlineView(t) : null,
     paidAt: t.paidAt,
     createdAt: t.createdAt,
   };
 }
 
-/** How much of a plan's payments can still be refunded (flagged payments are left to support). */
-export function refundableOf(txns: { status: TxnStatus; amountKobo: bigint; refundedKobo: bigint; needsReview: boolean }[]): bigint {
-  return txns.filter((t) => (t.status === 'SUCCESS' || t.status === 'PARTIALLY_REFUNDED') && !t.needsReview).reduce((s, t) => s + t.amountKobo - t.refundedKobo, 0n);
+/** What the store entered when recording a payment by hand, and whether it can still be undone. */
+function offlineView(t: Pick<Transaction, 'channel' | 'meta' | 'status' | 'feeCollectedAt' | 'createdAt'>) {
+  const o = ((t.meta ?? {}) as { offline?: { paidOn?: string; reference?: string | null; note?: string | null } }).offline ?? {};
+  return {
+    method: offlineMethodOf(t.channel),
+    paidOn: o.paidOn ?? null,
+    reference: o.reference ?? null,
+    note: o.note ?? null,
+    voided: t.status === 'FAILED',
+    canVoid: t.status === 'SUCCESS' && !t.feeCollectedAt && new Date() <= voidDeadline(t.createdAt),
+  };
+}
+
+/**
+ * How much of a plan's payments can still be refunded to the card. Flagged payments are left to
+ * support; payments the store recorded by hand never went through Paystack (the store refunds those itself).
+ */
+export function refundableOf(txns: { status: TxnStatus; amountKobo: bigint; refundedKobo: bigint; needsReview: boolean; manual?: boolean }[]): bigint {
+  return txns.filter((t) => (t.status === 'SUCCESS' || t.status === 'PARTIALLY_REFUNDED') && !t.needsReview && !t.manual).reduce((s, t) => s + t.amountKobo - t.refundedKobo, 0n);
 }
 
 export async function planDetail(s: Scope, id: string, currency: string) {

@@ -6,24 +6,47 @@
  *      applied now (a webhook we missed); declined ones are marked FAILED; ones still unfinished
  *      after a day are marked FAILED as abandoned (an automatic charge is flagged instead).
  *   2. Payments marked SUCCESS in the last 24 hours: Paystack must agree on status, amount and
- *      currency.
+ *      currency. Paystack's list of payments is read in pages of 100 (a few calls for a whole day);
+ *      only a payment missing from that list is asked about on its own.
+ *      Payments the store recorded by hand (manual) never went through Paystack and are skipped.
  *   3. Payments waiting for a person (needsReview) are listed every day until someone closes them.
  *
  * The result is one ReconciliationRun per mode and day (a second run that day replaces it). If
  * anything is found, OPS_EMAIL gets an alert.
  */
 
-import type { Mode, ReconciliationRun } from '@prisma/client';
+import type { Mode, ReconciliationRun, Transaction } from '@prisma/client';
 import { db, toJson } from '../db';
 import { config } from '../config';
 import { logger } from '../logger';
-import { paystack } from '../lib/paystack';
+import { paystack, type ListedTransaction } from '../lib/paystack';
 import { today } from '../lib/dates';
 import { confirmPayment, isAutoCharge } from './payments';
 import { notify } from './notifications';
-import { compareSuccess, isAbandoned, STALE_AFTER_MS, type Mismatch } from './reconcile-rules';
+import { compareSuccess, eachLimit, isAbandoned, STALE_AFTER_MS, type Mismatch } from './reconcile-rules';
 
 const BATCH = 200;
+/** Paystack calls at the same time (single-payment checks). */
+const PARALLEL = 5;
+/** Paystack list pages read at most (100 payments each); past that, payments are checked one by one. */
+const MAX_LIST_PAGES = 100;
+
+
+/** Paystack's payments created in [from, to], by reference. null if the list could not be read whole. */
+async function paystackPayments(mode: Mode, from: Date, to: Date): Promise<Map<string, ListedTransaction> | null> {
+  const out = new Map<string, ListedTransaction>();
+  try {
+    for (let page = 1; page <= MAX_LIST_PAGES; page++) {
+      const r = await paystack.listTransactions(mode, { from, to, page, perPage: 100 });
+      for (const row of r.rows) out.set(row.reference, row);
+      if (page >= r.pageCount || r.rows.length === 0) return out;
+    }
+    return out; // very busy day: the rest are verified one by one
+  } catch (err) {
+    logger.warn({ err, mode }, '[reconcile] Paystack list failed; checking payments one by one');
+    return null;
+  }
+}
 
 const after = (cursor: string | null) => (cursor ? { id: { gt: cursor } } : {});
 
@@ -51,14 +74,17 @@ export async function reconcile(mode: Mode, now: Date = new Date()): Promise<Rec
   const add = (t: { id: string; paystackRef: string; merchantId: string }, kind: Mismatch['kind'], detail: string) =>
     mismatches.push({ kind, detail, reference: t.paystackRef, transactionId: t.id, merchantId: t.merchantId });
 
-  // 1. unfinished payments
+  // 1. unfinished payments, PARALLEL at a time
+  const stale: Transaction[] = [];
   for await (const t of pages((cursor) =>
     db.transaction.findMany({
-      where: { ...after(cursor), mode, status: 'PENDING', needsReview: false, createdAt: { lt: new Date(now.getTime() - STALE_AFTER_MS) } },
+      where: { ...after(cursor), mode, status: 'PENDING', needsReview: false, manual: false, createdAt: { lt: new Date(now.getTime() - STALE_AFTER_MS) } },
       orderBy: { id: 'asc' },
       take: BATCH,
     }),
-  )) {
+  ))
+    stale.push(t);
+  await eachLimit(stale, PARALLEL, async (t) => {
     checked++;
     try {
       const r = await confirmPayment(mode, t.paystackRef);
@@ -75,25 +101,34 @@ export async function reconcile(mode: Mode, now: Date = new Date()): Promise<Rec
     } catch (err) {
       add(t, 'verify_error', err instanceof Error ? err.message : String(err));
     }
-  }
+  });
 
-  // 2. the last 24 hours' successes
+  // 2. the last 24 hours' successes, against Paystack's list (payments can be created a while
+  //    before they are paid, so the list starts two days back)
+  const since = new Date(now.getTime() - 24 * 3_600_000);
+  const listed = await paystackPayments(mode, new Date(now.getTime() - 48 * 3_600_000), now);
+  const missing: { t: Transaction; currency: string }[] = [];
   for await (const t of pages((cursor) =>
     db.transaction.findMany({
-      where: { ...after(cursor), mode, status: 'SUCCESS', paidAt: { gte: new Date(now.getTime() - 24 * 3_600_000), lt: now } },
+      where: { ...after(cursor), mode, status: 'SUCCESS', manual: false, paidAt: { gte: since, lt: now } },
       include: { merchant: { select: { currency: true } } },
       orderBy: { id: 'asc' },
       take: BATCH,
     }),
   )) {
     checked++;
+    const theirs = listed?.get(t.paystackRef);
+    if (theirs) for (const p of compareSuccess({ amountKobo: t.amountKobo, currency: t.merchant.currency }, theirs)) add(t, p.kind, p.detail);
+    else missing.push({ t, currency: t.merchant.currency });
+  }
+  await eachLimit(missing, PARALLEL, async ({ t, currency }) => {
     try {
       const v = await paystack.verify(mode, t.paystackRef);
-      for (const p of compareSuccess({ amountKobo: t.amountKobo, currency: t.merchant.currency }, v)) add(t, p.kind, p.detail);
+      for (const p of compareSuccess({ amountKobo: t.amountKobo, currency }, v)) add(t, p.kind, p.detail);
     } catch (err) {
       add(t, 'verify_error', err instanceof Error ? err.message : String(err));
     }
-  }
+  });
 
   // 3. still waiting for a person
   const review = await db.transaction.findMany({ where: { mode, needsReview: true }, take: BATCH, orderBy: { createdAt: 'asc' } });

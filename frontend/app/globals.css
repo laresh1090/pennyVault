@@ -928,6 +928,14 @@ body.pv-admin .d-kv-list dd { margin: 0; color: var(--d-text); word-break: break
 body.pv-admin .d-json { font-size: 12px; background: var(--d-bg); border-radius: 8px; padding: 8px 10px; margin: 0; white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto; }
 body.pv-admin .d-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 body.pv-admin .d-filters .d-input { width: auto; min-width: 180px; padding: 8px 12px; }
+/* a small actions menu in a table row (Users: Manage) */
+body.pv-admin .d-menu { position: relative; display: inline-block; }
+body.pv-admin .d-menu > summary { list-style: none; cursor: pointer; }
+body.pv-admin .d-menu > summary::-webkit-details-marker { display: none; }
+body.pv-admin .d-menu-list { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 230px; background: #fff; border: 1px solid var(--d-line, #e6eeec); border-radius: 10px; box-shadow: 0 10px 30px rgba(16, 60, 59, .12); padding: 6px; display: flex; flex-direction: column; }
+body.pv-admin .d-menu-list button { background: none; border: 0; text-align: left; padding: 8px 10px; border-radius: 6px; font-size: 14px; color: inherit; }
+body.pv-admin .d-menu-list button:hover:not(:disabled) { background: var(--d-bg); }
+body.pv-admin .d-menu-list button.danger { color: var(--d-red); }
 @media (max-width: 575.98px) {
   body.pv-admin .d-kv-list { grid-template-columns: 1fr; gap: 2px; }
   body.pv-admin .d-kv-list dd { margin-bottom: 8px; }

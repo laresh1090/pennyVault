@@ -12,6 +12,7 @@ import type { Prisma, Transaction } from '@prisma/client';
 import { formatDay } from '../lib/dates';
 import { termsOf } from './collections-rules';
 import { isInstallmentUnpaid } from './plan-state';
+import { offlineMethodOf } from './offline-rules';
 
 export const apiPlanInclude = {
   customer: true,
@@ -61,11 +62,14 @@ export function apiPlan(p: ApiPlanRow) {
 export type ApiPlan = ReturnType<typeof apiPlan>;
 
 /** A payment on a plan, as webhook events carry it. */
-export function apiPayment(x: Pick<Transaction, 'paystackRef' | 'kind' | 'status' | 'amountKobo' | 'paidAt' | 'failureReason' | 'createdAt'>, sequence: number | null, currency: string) {
+export function apiPayment(x: Pick<Transaction, 'paystackRef' | 'kind' | 'status' | 'amountKobo' | 'paidAt' | 'failureReason' | 'createdAt' | 'manual' | 'channel'>, sequence: number | null, currency: string) {
   return {
     reference: x.paystackRef,
     object: 'payment' as const,
     kind: x.kind,
+    // true: the store recorded it by hand (the buyer paid them directly); offlineMethod says how
+    offline: x.manual,
+    offlineMethod: offlineMethodOf(x.channel),
     status: x.status,
     amountKobo: x.amountKobo,
     currency,

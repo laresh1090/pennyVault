@@ -1,10 +1,13 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { can, merchantCtx, scope } from '../../middleware/auth';
-import { notFound } from '../../lib/errors';
+import { badRequest, notFound } from '../../lib/errors';
 import { minorUnits } from '../../lib/validate';
 import { badges, listPlans, overview, planDetail, PLAN_FILTERS, type PlanFilter } from '../../services/merchant-data';
 import { cancelPlan, releaseItem, remindPlan, saveNotes } from '../../services/plan-actions';
+import { recordOfflinePayment, voidOfflinePayment } from '../../services/offline-payments';
+import { OFFLINE_METHODS } from '../../services/offline-rules';
+import { parseDay } from '../../lib/dates';
 
 /**
  * Installment plans in the merchant dashboard. Everything is scoped to the signed-in store and the
@@ -18,6 +21,9 @@ import { cancelPlan, releaseItem, remindPlan, saveNotes } from '../../services/p
  *   POST /v1/merchant/plans/:id/release        the item was handed over
  *   POST /v1/merchant/plans/:id/notes          { notes } private notes for the store's team
  *   POST /v1/merchant/plans/:id/cancel         { refundKobo, reason } stop the plan, refund if asked
+ *   POST /v1/merchant/plans/:id/payments/offline     { sequence, method, paidOn, reference?, note? }
+ *        the buyer paid the store directly (cash, transfer, POS): mark that installment paid
+ *   POST /v1/merchant/plans/:id/payments/:txnId/void { reason } undo a payment recorded by mistake
  */
 export const merchantPlansRouter = Router();
 const r = merchantPlansRouter;
@@ -72,4 +78,30 @@ const cancelBody = z.object({
 r.post('/plans/:id/cancel', can('plans_cancel'), async (req, res) => {
   const body = cancelBody.parse(req.body);
   res.json(await cancelPlan(scope(req), req.params.id, body, actor(req)));
+});
+
+const offlineBody = z.object({
+  sequence: z.coerce.number().int().min(1).max(60),
+  method: z.enum(OFFLINE_METHODS, { message: 'Choose how the customer paid' }),
+  paidOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter the date the customer paid'),
+  reference: z.string().trim().max(100).optional(),
+  note: z.string().trim().max(500).optional(),
+});
+
+r.post('/plans/:id/payments/offline', can('finance'), async (req, res) => {
+  const body = offlineBody.parse(req.body);
+  let paidOn: Date;
+  try {
+    paidOn = parseDay(body.paidOn);
+  } catch {
+    throw badRequest('bad_date', 'Enter a real date.');
+  }
+  res.json(await recordOfflinePayment(scope(req), req.params.id, { ...body, paidOn, reference: body.reference || undefined, note: body.note || undefined }, actor(req)));
+});
+
+const voidBody = z.object({ reason: z.string().trim().min(3, 'Say why (at least 3 characters)').max(300) });
+
+r.post('/plans/:id/payments/:txnId/void', can('finance'), async (req, res) => {
+  const { reason } = voidBody.parse(req.body);
+  res.json(await voidOfflinePayment(scope(req), req.params.id, req.params.txnId, reason, actor(req)));
 });

@@ -19,7 +19,7 @@ export async function proxy(request: NextRequest) {
   if (path.startsWith("/checkout/")) return checkoutFraming(request, path.split("/")[2] ?? "");
 
   if (path.startsWith("/admin")) {
-    if (path === "/admin/login" || request.cookies.has("pv_a")) return NextResponse.next();
+    if (path === "/admin/login" || path === "/admin/setup" || request.cookies.has("pv_a")) return NextResponse.next();
     return NextResponse.redirect(new URL("/admin/login", request.url));
   }
 

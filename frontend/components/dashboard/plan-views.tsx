@@ -86,9 +86,20 @@ interface Payment {
   failureReason: string | null;
   needsReview: boolean;
   reviewNote: string | null;
+  /** set when the store recorded it by hand (the customer paid them directly) */
+  offline?: { method: OfflineMethod | null; paidOn: string | null; reference: string | null; note: string | null; voided: boolean; canVoid: boolean } | null;
   paidAt: string | null;
   createdAt: string;
 }
+
+type OfflineMethod = "cash" | "bank_transfer" | "pos" | "other";
+const OFFLINE_METHODS: { id: OfflineMethod; label: string }[] = [
+  { id: "cash", label: "Cash" },
+  { id: "bank_transfer", label: "Bank transfer to you" },
+  { id: "pos", label: "POS" },
+  { id: "other", label: "Other" },
+];
+const offlineLabel = (m: OfflineMethod | null) => OFFLINE_METHODS.find((x) => x.id === m)?.label ?? "Offline";
 
 interface PlanDetail {
   plan: {
@@ -174,8 +185,9 @@ const PAYMENT_BADGE: Record<TxnStatus, [string, string]> = {
   PARTIALLY_REFUNDED: ["amber", "Part refunded"],
 };
 
-function PaymentBadge({ p }: { p: Pick<Payment, "status" | "needsReview"> }) {
+function PaymentBadge({ p }: { p: Pick<Payment, "status" | "needsReview" | "offline"> }) {
   if (p.needsReview) return <span className="d-badge amber">Needs review</span>;
+  if (p.offline?.voided) return <span className="d-badge">Undone</span>;
   const [tone, label] = PAYMENT_BADGE[p.status];
   return <span className={`d-badge ${tone}`}>{label}</span>;
 }
@@ -479,9 +491,12 @@ export function PlanDetailView({ id }: { id: string }) {
   const role = me.user.role;
   const canWrite = ["OWNER", "ADMIN", "SUPPORT"].includes(role);
   const canCancel = ["OWNER", "ADMIN", "FINANCE"].includes(role);
+  const canRecord = canCancel;
   const { data, error, reload } = useLoad<PlanDetail>(`/v1/merchant/plans/${encodeURIComponent(id)}`);
   const [busy, setBusy] = useState<string | null>(null);
   const [cancelOpen, setCancelOpen] = useState(false);
+  const [offlineOpen, setOfflineOpen] = useState(false);
+  const [undoing, setUndoing] = useState<Payment | null>(null);
   const [notes, setNotes] = useState<string | null>(null);
 
   const crumb = (
@@ -555,6 +570,11 @@ export function PlanDetailView({ id }: { id: string }) {
           {plan.status !== "CANCELLED" && plan.releaseStatus === "NOT_RELEASED" && canWrite && (
             <button type="button" className="d-btn" disabled={busy !== null} onClick={release}>
               <i className={`fa-regular ${busy === "release" ? "fa-spinner fa-spin" : "fa-box-open"}`}></i> Mark item released
+            </button>
+          )}
+          {open && canRecord && nextUnpaid && (
+            <button type="button" className="d-btn" disabled={busy !== null} onClick={() => setOfflineOpen(true)}>
+              <i className="fa-regular fa-hand-holding-dollar"></i> Record offline payment
             </button>
           )}
           {open && canCancel && (
@@ -650,13 +670,34 @@ export function PlanDetailView({ id }: { id: string }) {
                         <td className="text-nowrap">{dateText(p.paidAt ?? p.createdAt)}</td>
                         <td>
                           <span className="text-nowrap">{paymentLabel(p, plan.tenure)}</span>
-                          <div className="fs-13"><code>{p.reference}</code></div>
+                          {p.offline ? (
+                            <div className="fs-13">
+                              Offline · {offlineLabel(p.offline.method)}{p.offline.reference ? ` · ${p.offline.reference}` : ""}
+                              {p.offline.note && <div>{p.offline.note}</div>}
+                            </div>
+                          ) : (
+                            <div className="fs-13"><code>{p.reference}</code></div>
+                          )}
                           {p.failureReason && <div className="fs-13">{p.failureReason}</div>}
                         </td>
                         <td className="num strong">{money(p.amountKobo)}</td>
-                        <td className="num">{p.status === "FAILED" ? "-" : money(fees(p))}</td>
-                        <td className="num">{p.status === "FAILED" ? "-" : money(p.merchantNetKobo)}{big(p.refundedKobo) > BigInt(0) && <div className="fs-13">−{money(p.refundedKobo)} refunded</div>}</td>
-                        <td><PaymentBadge p={p} /></td>
+                        {p.offline ? (
+                          <>
+                            <td className="num">{p.offline.voided ? "-" : <>{money(p.pvFeeKobo)}<div className="fs-13">owed to PennyVault</div></>}</td>
+                            <td className="num">{p.offline.voided ? "-" : <>{money(p.amountKobo)}<div className="fs-13">paid to you directly</div></>}</td>
+                          </>
+                        ) : (
+                          <>
+                            <td className="num">{p.status === "FAILED" ? "-" : money(fees(p))}</td>
+                            <td className="num">{p.status === "FAILED" ? "-" : money(p.merchantNetKobo)}{big(p.refundedKobo) > BigInt(0) && <div className="fs-13">−{money(p.refundedKobo)} refunded</div>}</td>
+                          </>
+                        )}
+                        <td>
+                          <PaymentBadge p={p} />
+                          {p.offline?.canVoid && open && canRecord && (
+                            <div className="mt-1"><button type="button" className="d-link d-link-btn fs-13" onClick={() => setUndoing(p)}>Undo</button></div>
+                          )}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -674,6 +715,30 @@ export function PlanDetailView({ id }: { id: string }) {
         </div>
       </div>
 
+      {offlineOpen && (
+        <OfflinePaymentModal
+          detail={data}
+          onClose={() => setOfflineOpen(false)}
+          onDone={() => {
+            setOfflineOpen(false);
+            reload();
+            refreshBadges();
+          }}
+        />
+      )}
+      {undoing && (
+        <UndoOfflineModal
+          planId={plan.id}
+          payment={undoing}
+          label={paymentLabel(undoing, plan.tenure)}
+          onClose={() => setUndoing(null)}
+          onDone={() => {
+            setUndoing(null);
+            reload();
+            refreshBadges();
+          }}
+        />
+      )}
       {cancelOpen && (
         <CancelPlanModal
           open
@@ -687,6 +752,145 @@ export function PlanDetailView({ id }: { id: string }) {
         />
       )}
     </>
+  );
+}
+
+/** "2026-12-15" in Lagos (the business day the API uses) */
+const lagosToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Lagos" }).format(new Date());
+
+/** The customer paid the store directly (cash, transfer, POS): mark one installment paid. */
+function OfflinePaymentModal({ detail, onClose, onDone }: { detail: PlanDetail; onClose: () => void; onDone: () => void }) {
+  const { money, toast } = useDashboard();
+  const unpaid = detail.installments.filter((i) => ["UPCOMING", "DUE", "FAILED", "OVERDUE"].includes(i.status));
+  const [sequence, setSequence] = useState(unpaid[0]?.sequence ?? 0);
+  const [method, setMethod] = useState<OfflineMethod>("cash");
+  const [paidOn, setPaidOn] = useState(lagosToday());
+  const [reference, setReference] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const inst = unpaid.find((i) => i.sequence === sequence);
+  const amount = inst ? (big(inst.chargeKobo) + big(inst.lateFeeKobo)).toString() : "0";
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!paidOn) {
+      void showFieldErrors([{ field: "off-date", label: "Date", message: "Enter the date the customer paid" }]);
+      return;
+    }
+    setBusy(true);
+    try {
+      await api(`/v1/merchant/plans/${detail.plan.id}/payments/offline`, { body: { sequence, method, paidOn, reference: reference.trim() || undefined, note: note.trim() || undefined } });
+      toast(`Payment ${sequence} recorded. ${detail.customer.name} gets a receipt.`);
+      onDone();
+    } catch (err) {
+      void showError((err as ApiError).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      open
+      title="Record an offline payment"
+      width={560}
+      onClose={() => !busy && onClose()}
+      footer={
+        <>
+          <button type="button" className="d-btn" onClick={onClose} disabled={busy}>Close</button>
+          <button type="submit" form="offline-form" className="d-btn primary" disabled={busy || !inst}>{busy ? "Recording..." : `Record ${money(amount)}`}</button>
+        </>
+      }
+    >
+      <form id="offline-form" noValidate onSubmit={submit}>
+        <p className="fs-14">
+          Use this when {detail.customer.name} paid you directly, for example cash at your shop or a transfer to your account. The payment is marked paid and they get a receipt.
+          The money never went through PennyVault, so it can&apos;t be refunded to a card from here, and PennyVault&apos;s fee on it is billed to you.
+        </p>
+        <div className="row g-3">
+          <div className="col-sm-6">
+            <div className="d-field mb-0">
+              <label htmlFor="off-seq">Payment</label>
+              <select id="off-seq" className="d-input" value={sequence} onChange={(e) => setSequence(Number(e.target.value))}>
+                {unpaid.map((i) => (
+                  <option key={i.sequence} value={i.sequence}>Payment {i.sequence} of {detail.plan.tenure} · due {dateText(i.dueDate)}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div className="col-sm-6">
+            <div className="d-field mb-0">
+              <label htmlFor="off-amount">Amount</label>
+              <input id="off-amount" className="d-input" value={money(amount)} readOnly />
+            </div>
+          </div>
+          <div className="col-sm-6">
+            <div className="d-field mb-0">
+              <label htmlFor="off-method">How they paid</label>
+              <select id="off-method" className="d-input" value={method} onChange={(e) => setMethod(e.target.value as OfflineMethod)}>
+                {OFFLINE_METHODS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+              </select>
+            </div>
+          </div>
+          <div className="col-sm-6">
+            <div className="d-field mb-0" data-field="off-date">
+              <label htmlFor="off-date">Date paid</label>
+              <input id="off-date" type="date" className="d-input" value={paidOn} max={lagosToday()} min={detail.plan.createdAt.slice(0, 10)} onChange={(e) => setPaidOn(e.target.value)} />
+            </div>
+          </div>
+          <div className="col-12">
+            <div className="d-field mb-0">
+              <label htmlFor="off-ref">Your receipt or transfer reference <span className="fw-normal fs-13">(optional)</span></label>
+              <input id="off-ref" className="d-input" maxLength={100} value={reference} onChange={(e) => setReference(e.target.value)} />
+            </div>
+          </div>
+          <div className="col-12">
+            <div className="d-field mb-0">
+              <label htmlFor="off-note">Note for your team <span className="fw-normal fs-13">(optional)</span></label>
+              <input id="off-note" className="d-input" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Paid at the Ikeja branch" />
+            </div>
+          </div>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/** A payment recorded by mistake: undo it, so the installment is unpaid again. */
+function UndoOfflineModal({ planId, payment, label, onClose, onDone }: { planId: string; payment: Payment; label: string; onClose: () => void; onDone: () => void }) {
+  const { money, toast } = useDashboard();
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    setBusy(true);
+    try {
+      await api(`/v1/merchant/plans/${planId}/payments/${payment.id}/void`, { body: { reason: reason.trim() } });
+      toast(`${label} is unpaid again`);
+      onDone();
+    } catch (err) {
+      void showError((err as ApiError).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      open
+      title="Undo this offline payment"
+      onClose={() => !busy && onClose()}
+      footer={
+        <>
+          <button type="button" className="d-btn" onClick={onClose} disabled={busy}>Keep it</button>
+          <button type="button" className="d-btn primary danger-fill" disabled={busy || reason.trim().length < 3} onClick={() => void submit()}>{busy ? "Undoing..." : "Undo payment"}</button>
+        </>
+      }
+    >
+      <p className="fs-14">{label} ({money(payment.amountKobo)}) goes back to unpaid. If its due date has passed, it counts as overdue again and reminders restart.</p>
+      <div className="d-field mb-0">
+        <label htmlFor="undo-reason">Why</label>
+        <textarea id="undo-reason" className="d-input" rows={3} maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Recorded on the wrong plan" />
+      </div>
+    </Modal>
   );
 }
 

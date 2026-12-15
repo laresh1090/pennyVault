@@ -11,7 +11,7 @@ import { showError } from "@/lib/alerts";
  * with every page. Not signed in -> /admin/login. Every change made here is in the audit log.
  */
 
-export type AdminPermission = "read" | "review" | "fee" | "payments" | "flags";
+export type AdminPermission = "read" | "review" | "fee" | "payments" | "flags" | "staff" | "users" | "ops";
 
 export interface Admin {
   id: string;
@@ -49,7 +49,8 @@ function NavLink({ href, icon, children, active }: { href: string; icon: string;
 export default function AdminShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  const isLogin = pathname === "/admin/login";
+  // sign-in and the setup link for new staff work without a session
+  const isLogin = pathname === "/admin/login" || pathname === "/admin/setup";
   const [admin, setAdmin] = useState<Admin | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [waiting, setWaiting] = useState(0);
@@ -135,11 +136,15 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
             <NavLink href="/admin/merchants" icon="fa-store" active={is("/admin/merchants")}>
               Merchants {waiting > 0 && <span className="d-count">{waiting}</span>}
             </NavLink>
+            <NavLink href="/admin/users" icon="fa-users" active={is("/admin/users")}>Users</NavLink>
             <div className="d-label">Money</div>
             <NavLink href="/admin/payments" icon="fa-scale-balanced" active={is("/admin/payments")}>Payments</NavLink>
+            <NavLink href="/admin/settlements" icon="fa-money-bill-transfer" active={is("/admin/settlements")}>Settlements</NavLink>
             <NavLink href="/admin/reconciliation" icon="fa-list-check" active={is("/admin/reconciliation")}>Reconciliation</NavLink>
             <div className="d-label">Platform</div>
+            <NavLink href="/admin/health" icon="fa-heart-pulse" active={is("/admin/health")}>System health</NavLink>
             <NavLink href="/admin/flags" icon="fa-flag" active={is("/admin/flags")}>Feature flags</NavLink>
+            <NavLink href="/admin/team" icon="fa-user-shield" active={is("/admin/team")}>Admin team</NavLink>
             <NavLink href="/admin/audit" icon="fa-clipboard-list" active={is("/admin/audit")}>Audit log</NavLink>
           </nav>
           <div className="d-side-foot">

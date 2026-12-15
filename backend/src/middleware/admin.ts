@@ -44,9 +44,15 @@ const PERMISSIONS = {
   // approve / reject / suspend / reactivate merchants
   review: ['SUPER_ADMIN', 'OPS'],
   fee: ['SUPER_ADMIN', 'FINANCE'],
-  // close a payment flagged for review, run reconciliation
+  // close or refund a payment, run reconciliation
   payments: ['SUPER_ADMIN', 'OPS', 'FINANCE'],
   flags: ['SUPER_ADMIN'],
+  // invite staff, change their roles, disable them
+  staff: ['SUPER_ADMIN'],
+  // help people on merchant teams and buyers: sign out, reset 2FA, password link, contact details
+  users: ['SUPER_ADMIN', 'OPS', 'SUPPORT'],
+  // failed background jobs and emails: run again
+  ops: ['SUPER_ADMIN', 'OPS'],
 } satisfies Record<string, AdminRole[]>;
 
 export type AdminPermission = keyof typeof PERMISSIONS;

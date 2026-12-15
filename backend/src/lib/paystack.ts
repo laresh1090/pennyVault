@@ -19,6 +19,7 @@ interface Envelope<T> {
   status: boolean;
   message: string;
   data: T;
+  meta?: { page?: number; pageCount?: number; total?: number };
 }
 
 async function request<T>(mode: Mode, method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown): Promise<Envelope<T>> {
@@ -153,6 +154,46 @@ export interface Refund {
   currency: string;
 }
 
+/** One row of GET /transaction (a page of payments): only what reconciliation compares. */
+export interface ListedTransaction {
+  reference: string;
+  status: string;
+  amount: number;
+  currency: string;
+  paid_at: string | null;
+}
+
+export interface ListedPage<T> {
+  rows: T[];
+  pageCount: number;
+}
+
+/** One payout Paystack made (or will make) to a bank account: GET /settlement. Minor units. */
+export interface Settlement {
+  id: number | string;
+  /** success | processing | pending | failed */
+  status: string;
+  currency: string;
+  /** what was paid out to the bank */
+  total_amount: number;
+  /** what the payments in it came to before Paystack's fees */
+  total_processed?: number | null;
+  total_fees?: number | null;
+  settlement_date?: string | null;
+  createdAt?: string | null;
+  subaccount?: { subaccount_code?: string } | null;
+}
+
+export interface ListRange {
+  from: Date;
+  to: Date;
+  page: number;
+  perPage: number;
+}
+
+const rangeQuery = (r: ListRange, extra: Record<string, string> = {}) =>
+  new URLSearchParams({ from: r.from.toISOString(), to: r.to.toISOString(), page: String(r.page), perPage: String(r.perPage), ...extra }).toString();
+
 // ---------------------------------------------------------------- real calls
 
 const real = {
@@ -225,6 +266,18 @@ const real = {
         customer_note: input.customer_note,
       })
     ).data,
+
+  /** A page of payments created between from and to (reconciliation reads them in bulk). */
+  listTransactions: async (mode: Mode, r: ListRange): Promise<ListedPage<ListedTransaction>> => {
+    const res = await request<ListedTransaction[]>(mode, 'GET', `/transaction?${rangeQuery(r)}`);
+    return { rows: res.data, pageCount: res.meta?.pageCount ?? 1 };
+  },
+
+  /** Payouts to bank accounts between from and to; with a subaccount, only that store's. */
+  listSettlements: async (mode: Mode, r: ListRange & { subaccount?: string }): Promise<ListedPage<Settlement>> => {
+    const res = await request<Settlement[]>(mode, 'GET', `/settlement?${rangeQuery(r, r.subaccount ? { subaccount: r.subaccount } : {})}`);
+    return { rows: res.data, pageCount: res.meta?.pageCount ?? 1 };
+  },
 };
 
 // ---------------------------------------------------------------- webhook signatures
@@ -329,12 +382,50 @@ const mock: typeof real = {
     logger.info({ reference: input.transaction, amount: input.amount.toString() }, '↩️ [MOCK] Paystack refund started');
     return { id: Math.floor(Math.random() * 1e9), status: 'pending', amount: Number(input.amount), currency: 'NGN' };
   },
+  listTransactions: async (_mode, r) => {
+    const all = await mockPaymentsBetween(r.from, r.to);
+    const start = (r.page - 1) * r.perPage;
+    return {
+      rows: all.slice(start, start + r.perPage).map((v) => ({ reference: v.reference, status: v.status, amount: v.amount, currency: v.currency, paid_at: v.paid_at })),
+      pageCount: Math.max(1, Math.ceil(all.length / r.perPage)),
+    };
+  },
+  // One payout per store per day: the store's share of that day's successful mock payments.
+  listSettlements: async (_mode, r) => {
+    const days = new Map<string, Settlement>();
+    for (const v of await mockPaymentsBetween(r.from, r.to)) {
+      const code = v.subaccount?.subaccount_code;
+      if (v.status !== 'success' || !code || (r.subaccount && r.subaccount !== code) || !v.paid_at) continue;
+      const day = v.paid_at.slice(0, 10);
+      const key = `${code}:${day}`;
+      const s = days.get(key) ?? { id: `mock_${key}`, status: day < new Date().toISOString().slice(0, 10) ? 'success' : 'pending', currency: v.currency, total_amount: 0, total_processed: 0, total_fees: 0, settlement_date: `${day}T12:00:00.000Z`, subaccount: { subaccount_code: code } };
+      s.total_amount += v.fees_split?.subaccount ?? 0;
+      s.total_processed = (s.total_processed ?? 0) + v.amount;
+      s.total_fees = (s.total_fees ?? 0) + (v.fees ?? 0);
+      days.set(key, s);
+    }
+    const all = [...days.values()].sort((a, b) => String(b.settlement_date).localeCompare(String(a.settlement_date)));
+    const start = (r.page - 1) * r.perPage;
+    return { rows: all.slice(start, start + r.perPage), pageCount: Math.max(1, Math.ceil(all.length / r.perPage)) };
+  },
 };
+
+/** Mock payments recorded between from and to (by the time they were recorded). */
+async function mockPaymentsBetween(from: Date, to: Date): Promise<Verified[]> {
+  const refs = await redis.zrangebyscore(MOCK_INDEX, from.getTime(), to.getTime());
+  const out: Verified[] = [];
+  for (const ref of refs) {
+    const raw = await redis.get(mockKey(ref));
+    if (raw) out.push(JSON.parse(raw) as Verified);
+  }
+  return out;
+}
 
 // ---------------------------------------------------------------- mock payments
 
 const mockKey = (reference: string) => `mockpay:${reference}`;
 const mockFailKey = (planId: string) => `mockfail:${planId}`;
+const MOCK_INDEX = 'mockpay:index';
 
 /** Sandbox: the next saved-card charge on this plan is declined (mock mode only). */
 export async function mockFailNext(planId: string): Promise<void> {
@@ -388,6 +479,9 @@ export async function mockPayment(input: MockPaymentInput): Promise<Verified> {
     },
   };
   await redis.set(mockKey(input.reference), JSON.stringify(v), 'EX', 24 * 3600);
+  // so the mock can list payments and payouts by time, like Paystack's list endpoints
+  await redis.zadd(MOCK_INDEX, Date.now(), input.reference);
+  await redis.zremrangebyscore(MOCK_INDEX, 0, Date.now() - 24 * 3_600_000);
   return v;
 }
 

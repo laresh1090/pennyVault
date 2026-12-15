@@ -44,12 +44,12 @@ export interface RefundSlice {
  * Throws if the payments can't cover it.
  */
 export function allocateRefund(
-  payments: readonly { id: string; paystackRef: string; status: string; amountKobo: bigint; refundedKobo: bigint; needsReview: boolean; createdAt: Date }[],
+  payments: readonly { id: string; paystackRef: string; status: string; amountKobo: bigint; refundedKobo: bigint; needsReview: boolean; createdAt: Date; manual?: boolean }[],
   amountKobo: bigint,
 ): RefundSlice[] {
   if (amountKobo <= 0n) return [];
   const usable = payments
-    .filter((t) => (t.status === 'SUCCESS' || t.status === 'PARTIALLY_REFUNDED') && !t.needsReview && t.amountKobo > t.refundedKobo)
+    .filter((t) => (t.status === 'SUCCESS' || t.status === 'PARTIALLY_REFUNDED') && !t.needsReview && !t.manual && t.amountKobo > t.refundedKobo)
     .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   const out: RefundSlice[] = [];
   let left = amountKobo;
@@ -281,6 +281,77 @@ export async function cancelPlan(s: Scope, id: string, input: { refundKobo: bigi
   }
 }
 
+// ---------------------------------------------------------------- one payment (staff console)
+
+/**
+ * PennyVault staff refund one payment to the buyer's card, e.g. a buyer charged twice, or a
+ * payment that came in after the plan was cancelled (both flagged for review). The plan itself is
+ * not changed: to stop a plan, the store cancels it. Optionally closes the payment's review.
+ */
+export async function refundPayment(
+  txnId: string,
+  input: { amountKobo: bigint; reason: string; closeReview: boolean },
+  admin: { id: string; name: string; ip?: string },
+) {
+  const lockKey = `lock:txn-refund:${txnId}`;
+  if ((await redis.set(lockKey, '1', 'EX', 120, 'NX')) !== 'OK') throw conflict('busy', 'This payment is already being refunded. Refresh in a moment.');
+  try {
+    const t = await db.transaction.findUnique({ where: { id: txnId }, include: { merchant: true, customer: true, plan: { select: { itemName: true } } } });
+    if (!t) throw notFound('Payment');
+    if (t.manual) throw conflict('offline_payment', 'This payment was made to the store directly, not through Paystack. The store refunds it.');
+    if (t.kind === 'CARD_CHECK') throw conflict('card_check', 'Card checks are refunded automatically.');
+    if (t.status !== 'SUCCESS' && t.status !== 'PARTIALLY_REFUNDED') throw conflict('not_refundable', 'Only a successful payment can be refunded.');
+    const left = t.amountKobo - t.refundedKobo;
+    if (input.amountKobo <= 0n || input.amountKobo > left) {
+      throw badRequest('refund_too_large', `You can refund at most ${formatMoney(left, t.merchant.currency)} of this payment.`, { refundableKobo: left.toString() });
+    }
+
+    const r = await paystack.refund(t.mode, {
+      transaction: t.paystackRef,
+      amount: input.amountKobo,
+      merchant_note: `PennyVault support: ${input.reason}`.slice(0, 200),
+      customer_note: `Refund from ${t.merchant.businessName}`,
+    });
+    const done: DoneRefund = { transactionId: t.id, reference: t.paystackRef, amountKobo: input.amountKobo, paystackId: r.id, paystackStatus: r.status };
+    const closing = input.closeReview && t.needsReview;
+    const reviewNote = closing ? `${t.reviewNote ?? ''}\nResolved by ${admin.name} on ${new Date().toISOString().slice(0, 10)}: refunded ${formatMoney(input.amountKobo, t.merchant.currency)}. ${input.reason}`.trim() : undefined;
+    await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "Transaction" WHERE id = ${t.id} FOR UPDATE`;
+      const fresh = await tx.transaction.findUniqueOrThrow({ where: { id: t.id } });
+      await recordRefunds(tx, t.mode, [fresh], [done]);
+      if (closing) await tx.transaction.update({ where: { id: t.id }, data: { needsReview: false, reviewNote } });
+    });
+
+    await audit({
+      actorType: 'ADMIN',
+      actorId: admin.id,
+      merchantId: t.merchantId,
+      action: 'transaction.refunded',
+      targetType: 'Transaction',
+      targetId: t.id,
+      after: { amountKobo: input.amountKobo.toString(), reason: input.reason, paystackId: r.id, closedReview: closing },
+      ip: admin.ip,
+    });
+    await notify({
+      mode: t.mode,
+      channel: 'EMAIL',
+      to: t.customer.email,
+      template: 'customer_refund',
+      dedupeKey: `refund-${t.id}-${r.id}`,
+      planId: t.planId,
+      data: {
+        name: t.customer.firstName,
+        store: t.merchant.businessName,
+        item: t.plan?.itemName ?? 'your purchase',
+        amount: formatMoney(input.amountKobo, t.merchant.currency),
+        reference: t.paystackRef,
+      },
+    }).catch((err) => logger.error({ err, txnId: t.id }, 'refund email could not be queued'));
+    return { refundedKobo: input.amountKobo, paystackId: r.id, paystackStatus: r.status, closedReview: closing };
+  } finally {
+    await redis.del(lockKey);
+  }
+}
 
 // ---------------------------------------------------------------- refund outcome (webhooks)
 

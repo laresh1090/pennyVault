@@ -8,6 +8,7 @@ import { confirmAction, showError } from "@/lib/alerts";
 import Modal from "@/components/ui/modal";
 import { Empty, Head, Loading, Stat, Table, useLoad } from "@/components/dashboard/ui";
 import { useAdmin } from "./admin-shell";
+import { RefundModal } from "./admin-ops";
 
 /*
  * Staff console pages. Everything here reads /v1/admin; every change is checked by role on the
@@ -26,11 +27,11 @@ const STATUS: Record<MerchantStatus, { label: string; tone: string }> = {
 
 const StatusBadge = ({ s }: { s: MerchantStatus }) => <span className={`d-badge ${STATUS[s].tone}`}>{STATUS[s].label}</span>;
 const pct = (bps: number) => `${(bps / 100).toLocaleString("en", { maximumFractionDigits: 2 })}%`;
-const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "-");
-const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "-");
-const words = (s: string) => s.toLowerCase().replace(/_/g, " ");
+export const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "-");
+export const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "-");
+export const words = (s: string) => s.toLowerCase().replace(/_/g, " ");
 
-const ErrorCard = ({ message }: { message: string }) => (
+export const ErrorCard = ({ message }: { message: string }) => (
   <div className="d-card d-card-body fs-14"><i className="fa-regular fa-circle-exclamation me-2" style={{ color: "var(--d-red)" }}></i>{message}</div>
 );
 
@@ -58,6 +59,7 @@ interface Overview {
   live: { volumeKobo: string; pvRevenueKobo: string; paystackFeesKobo: string; volume30dKobo: string; pvRevenue30dKobo: string };
   paymentsNeedingReview: { test?: number; live?: number };
   lastWeek: { failedWebhookDeliveries: number; failedEmails: number };
+  offlineFeesOwed: { kobo: string; payments: number };
   reconciliation: Run[];
 }
 
@@ -85,7 +87,8 @@ export function AdminOverview() {
               <Todo done={o.merchants.waitingForReview === 0} title={`${o.merchants.waitingForReview} merchant(s) waiting for review`} href="/admin/merchants?status=PENDING_REVIEW" />
               <Todo done={reviewLive + reviewTest === 0} title={`${reviewLive} live and ${reviewTest} test payment(s) flagged for review`} href="/admin/payments" />
               <Todo done={o.lastWeek.failedWebhookDeliveries === 0} title={`${o.lastWeek.failedWebhookDeliveries} merchant webhook(s) failed for good this week`} text="Merchants can send them again from their dashboard." />
-              <Todo done={o.lastWeek.failedEmails === 0} title={`${o.lastWeek.failedEmails} email(s) failed this week`} text="Check the email provider (Resend) and the server logs." />
+              <Todo done={o.lastWeek.failedEmails === 0} title={`${o.lastWeek.failedEmails} email(s) failed this week`} text="Check the email provider (Resend), then send them again." href="/admin/health?tab=emails" />
+              <Todo done={o.offlineFeesOwed.payments === 0} title={`${money(o.offlineFeesOwed.kobo)} in fees owed on ${o.offlineFeesOwed.payments} offline payment(s)`} text="Stores recorded these by hand; collect the fee from them." href="/admin/settlements" />
             </ul>
           </div>
         </div>
@@ -198,7 +201,7 @@ export function MerchantsList({ initialStatus }: { initialStatus?: string }) {
   );
 }
 
-function Pager({ page, pages, total, onPage }: { page: number; pages: number; total: number; onPage: (p: number) => void }) {
+export function Pager({ page, pages, total, onPage }: { page: number; pages: number; total: number; onPage: (p: number) => void }) {
   if (pages <= 1) return <div className="d-card-body fs-13 pt-2">{total} in total</div>;
   return (
     <div className="d-card-body d-flex align-items-center gap-2 fs-13 pt-2">
@@ -475,11 +478,13 @@ interface Txn {
   reference: string;
   amountKobo: string;
   pvFeeKobo: string;
+  refundedKobo: string;
   currency: string;
   merchantId: string;
   merchant: string;
   customer: { name: string; email: string };
   planId: string | null;
+  offline: boolean;
   needsReview: boolean;
   reviewNote: string | null;
   failureReason: string | null;
@@ -494,6 +499,7 @@ export function PaymentsView({ merchantId }: { merchantId?: string }) {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [resolving, setResolving] = useState<Txn | null>(null);
+  const [refunding, setRefunding] = useState<Txn | null>(null);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const params = new URLSearchParams({ page: String(page), ...(review ? { review: "true" } : {}), ...(mode ? { mode } : {}), ...(search ? { q: search } : {}), ...(merchantId ? { merchantId } : {}) });
@@ -516,7 +522,7 @@ export function PaymentsView({ merchantId }: { merchantId?: string }) {
 
   return (
     <>
-      <Head title="Payments" text={merchantId ? "This merchant's payments." : "Every payment through PennyVault. Flagged ones need a person: refund or adjust in Paystack, then close them here."} />
+      <Head title="Payments" text={merchantId ? "This merchant's payments." : "Every payment through PennyVault. Flagged ones need a person: refund them here, or sort them out and close them."} />
       <div className="d-card">
         <div className="d-card-head flex-wrap gap-2">
           <div className="d-pills">
@@ -542,14 +548,19 @@ export function PaymentsView({ merchantId }: { merchantId?: string }) {
                   <td className="fs-13">{when(t.createdAt)}<div>{t.mode}</div></td>
                   <td><Link className="d-link" href={`/admin/merchants/${t.merchantId}`}>{t.merchant}</Link></td>
                   <td className="fs-13">{t.customer.name}<div>{t.customer.email}</div></td>
-                  <td className="fs-13">{words(t.kind)}<div className="text-truncate" style={{ maxWidth: 160 }} title={t.reference}>{t.reference}</div></td>
+                  <td className="fs-13">{words(t.kind)}{t.offline && " · offline"}<div className="text-truncate" style={{ maxWidth: 160 }} title={t.reference}>{t.reference}</div></td>
                   <td className="num">{money(t.amountKobo, t.currency)}</td>
                   <td>
                     <span className={`d-badge ${t.status === "SUCCESS" ? "green" : t.status === "FAILED" ? "red" : "amber"}`}>{words(t.status)}</span>
                     {t.needsReview && <div className="fs-13 mt-1" style={{ maxWidth: 260 }}>{t.reviewNote}</div>}
                     {!t.needsReview && t.failureReason && <div className="fs-13 mt-1">{t.failureReason}</div>}
                   </td>
-                  <td>{t.needsReview && can("payments") && <button type="button" className="d-btn sm" onClick={() => { setNote(""); setResolving(t); }}>Close</button>}</td>
+                  <td className="text-nowrap">
+                    <div className="d-flex gap-1 justify-content-end">
+                      {can("payments") && !t.offline && (t.status === "SUCCESS" || t.status === "PARTIALLY_REFUNDED") && t.kind !== "CARD_CHECK" && <button type="button" className="d-btn sm" onClick={() => setRefunding(t)}>Refund</button>}
+                      {t.needsReview && can("payments") && <button type="button" className="d-btn sm" onClick={() => { setNote(""); setResolving(t); }}>Close</button>}
+                    </div>
+                  </td>
                 </tr>
               ))}
             </Table>
@@ -560,6 +571,18 @@ export function PaymentsView({ merchantId }: { merchantId?: string }) {
         ))}
       </div>
 
+      {refunding && (
+        <RefundModal
+          t={refunding}
+          onClose={() => setRefunding(null)}
+          onDone={() => {
+            setRefunding(null);
+            reload();
+            toast("Refund started");
+          }}
+        />
+      )}
+
       <Modal
         open={resolving !== null}
         title="Close this flagged payment"
@@ -569,7 +592,7 @@ export function PaymentsView({ merchantId }: { merchantId?: string }) {
         {resolving && (
           <>
             <div className="d-note warn mb-3"><i className="fa-regular fa-triangle-exclamation"></i><span>{resolving.reviewNote}</span></div>
-            <p className="fs-14">Do the refund or adjustment in the Paystack dashboard first. This only records what was done.</p>
+            <p className="fs-14">Use Refund on the payment to send money back. For anything else (an adjustment with the store, a refund done in Paystack), do it first; this only records what was done.</p>
             <div className="d-field mb-0">
               <label htmlFor="rv-note">What was done</label>
               <textarea id="rv-note" className="d-input" rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Refunded ₦5,000 in Paystack on 15 Dec" />
@@ -719,7 +742,7 @@ export function FlagsView() {
 
 // ==================================================================== AUDIT LOG
 
-function AuditTable({ entries }: { entries: AuditEntry[] }) {
+export function AuditTable({ entries }: { entries: AuditEntry[] }) {
   if (!entries.length) return <Empty compact icon="fa-clipboard-list" title="Nothing recorded" text="Important actions show up here." />;
   return (
     <Table head={["When", "Who", "Action", "Details"]}>

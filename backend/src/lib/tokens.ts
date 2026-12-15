@@ -2,7 +2,7 @@ import { redis } from '../redis';
 import { randomString } from './crypto';
 
 // Customer magic links are added with the customer portal.
-type Purpose = 'verify_email' | 'reset_password' | 'invite';
+type Purpose = 'verify_email' | 'reset_password' | 'invite' | 'admin_setup';
 
 const key = (purpose: Purpose, code: string) => `tok:${purpose}:${code}`;
 

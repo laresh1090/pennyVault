@@ -50,6 +50,7 @@ const EVENT_TEXT: Record<string, string> = {
   "plan.created": "A buyer paid the first installment and the plan started",
   "payment.succeeded": "Any payment on a plan went through",
   "payment.failed": "An automatic monthly charge was declined",
+  "payment.voided": "You undid a payment you recorded by hand",
   "plan.completed": "The last payment was made",
   "plan.paid_off": "The buyer paid everything off early",
   "plan.defaulted": "Payments stayed late past your grace days",

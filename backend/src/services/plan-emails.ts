@@ -138,7 +138,8 @@ export async function sendChargeFailed(p: FullPlan, inst: Installment, txn: { id
 }
 
 /** Receipt for a monthly payment (the first payment's receipt is sent by payments.ts). */
-export async function sendInstallmentReceipt(p: FullPlan, inst: Installment, txn: { id: string; amountKobo: bigint; paystackRef: string; paidAt: Date | null }, card: string): Promise<void> {
+/** card: "Visa ending 4081" or ''; method: how a payment recorded by the store was made ("cash, recorded by Ade Motors"). */
+export async function sendInstallmentReceipt(p: FullPlan, inst: Installment, txn: { id: string; amountKobo: bigint; paystackRef: string; paidAt: Date | null }, card: string, method = ''): Promise<void> {
   const t = termsOf(p.terms);
   const m = (k: bigint) => formatMoney(k, t.currency);
   const next = p.installments.find((i) => isInstallmentUnpaid(i.status));
@@ -156,6 +157,7 @@ export async function sendInstallmentReceipt(p: FullPlan, inst: Installment, txn
       tenure: String(p.tenure),
       date: formatLongDate(formatDay(txn.paidAt ?? new Date())),
       card,
+      method,
       reference: txn.paystackRef,
       remaining: m(remainingCharge(p, t)),
       next: next ? `${m(chargeFor(t.quote, next.sequence, next.lateFeeKobo).chargeKobo)} on ${formatLongDate(formatDay(next.dueDate))}` : '',

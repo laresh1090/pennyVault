@@ -414,6 +414,11 @@ model Transaction {
   failureReason   String?
   needsReview     Boolean      @default(false)
   reviewNote      String?
+  // Recorded by the store by hand (the buyer paid cash, transfer, POS...). Never went through
+  // Paystack: it can't be refunded or reconciled there, and PennyVault's fee on it is owed by the store.
+  manual          Boolean      @default(false)
+  recordedById    String?      // the MerchantUser who recorded it
+  feeCollectedAt  DateTime?    // manual payments: when PennyVault collected its fee from the store
   meta            Json?
   raw             Json?        // cleaned Paystack response (no card tokens)
   paidAt          DateTime?
@@ -424,6 +429,7 @@ model Transaction {
   @@index([merchantId, mode, createdAt])
   @@index([status, createdAt])
   @@index([checkoutId])
+  @@index([manual, feeCollectedAt])
 }
 
 model LedgerEntry {
@@ -534,9 +540,10 @@ model AdminUser {
   email         String    @unique
   name          String
   role          AdminRole
-  passwordHash  String
-  totpSecretEnc String    // 2FA is required for every admin
+  passwordHash  String?   // null until the person opens their setup link
+  totpSecretEnc String?   // 2FA is required for every admin; null until set up
   active        Boolean   @default(true)
+  invitedById   String?
   lastLoginAt   DateTime?
   createdAt     DateTime  @default(now())
 }

@@ -111,7 +111,7 @@ export const templates = {
       [
         `Hi ${d.name},`,
         `We received your payment of ${d.amount} for ${d.item} (payment ${d.sequence} of ${d.tenure}).`,
-        `Paid on ${d.date}${d.card ? ` with your ${d.card}` : ''}. Reference: ${d.reference}.`,
+        `Paid on ${d.date}${d.card ? ` with your ${d.card}` : ''}${d.method ? ` (${d.method})` : ''}. Reference: ${d.reference}.`,
         d.last === 'yes' ? 'That was your last payment. Thank you!' : `Left to pay: ${d.remaining}. Next payment: ${d.next}.`,
         d.link ? 'Your receipts are in your PennyVault account, where you can also pay early or pay off the plan.' : undefined,
       ],
@@ -287,6 +287,19 @@ export const templates = {
       { label: 'Open the plan', url: d.link },
     ),
 
+  // PennyVault staff refunded one payment from the staff console.
+  customer_refund: (d: TemplateData) =>
+    email(
+      `Refund: ${d.amount} from ${d.store}`,
+      [
+        `Hi ${d.name},`,
+        `We started a refund of ${d.amount} for ${d.item} at ${d.store}. Reference: ${d.reference}.`,
+        'It goes back to the card you paid with. Banks usually show it within 5 to 10 working days.',
+      ],
+      undefined,
+      BUYER_FOOTER,
+    ),
+
   // ---------------------------------------------------------------- review and live mode
 
   merchant_review_approved: (d: TemplateData) =>
@@ -330,7 +343,26 @@ export const templates = {
       url: d.link,
     }),
 
+  // PennyVault support changed something about the person's sign-in (2FA turned off, signed out...).
+  merchant_security_notice: (d: TemplateData) =>
+    email(
+      'A change to your PennyVault sign-in',
+      [`Hi ${d.name},`, d.what, 'If you did not ask PennyVault support for this, reply to this email straight away.'],
+      d.link ? { label: 'Open PennyVault', url: d.link } : undefined,
+    ),
+
   // ---------------------------------------------------------------- to the PennyVault team (OPS_EMAIL)
+
+  admin_invite: (d: TemplateData) =>
+    email(
+      'Set up your PennyVault staff account',
+      [
+        `Hi ${d.name},`,
+        `${d.inviter} gave you a PennyVault staff account (${d.role}).`,
+        'Open the link to choose a password and connect an authenticator app. It works once, for 72 hours.',
+      ],
+      { label: 'Set up my account', url: d.link },
+    ),
 
   ops_review_request: (d: TemplateData) =>
     email(

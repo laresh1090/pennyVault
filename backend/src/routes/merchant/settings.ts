@@ -3,16 +3,15 @@ import { z } from 'zod';
 import type { Mode } from '@prisma/client';
 import { db } from '../../db';
 import { redis } from '../../redis';
-import { config } from '../../config';
 import { can, merchantCtx } from '../../middleware/auth';
-import { paystack, type PaystackBank } from '../../lib/paystack';
+import { availableCurrencies, bankCountryFor, isPaystackCurrency, paystack, paystackSecret, type PaystackBank, type PaystackTarget } from '../../lib/paystack';
 import { rateLimit } from '../../lib/ratelimit';
 import { audit } from '../../lib/audit';
-import { emailSchema, isLocalOrigin, normalizeOrigin } from '../../lib/validate';
-import { badRequest, forbidden } from '../../lib/errors';
+import { CURRENCIES, emailSchema, isLocalOrigin, normalizeOrigin } from '../../lib/validate';
+import { badRequest, conflict, forbidden } from '../../lib/errors';
 import { issueApiKeys } from '../../services/keys';
 import { upsertSubaccount } from '../../services/subaccounts';
-import { merchantChecklist, publicMerchant } from '../../services/views';
+import { merchantChecklist, needsPayoutAccount, publicMerchant } from '../../services/views';
 import { submitForReview } from '../../services/review';
 
 // Product setup (rules, affiliate program, Harjota) is in ./products.ts and the catalog in
@@ -45,46 +44,132 @@ r.put('/profile', can('settings'), async (req, res) => {
   res.json(publicMerchant(updated));
 });
 
+// ================================================================ CURRENCY
+
+/**
+ * Currencies the store can sell in with installments: what Paystack takes and this server has an
+ * account for (lib/paystack.ts). Harjota-only stores can keep any currency.
+ */
+r.get('/currencies', can('read'), (req, res) => {
+  const { merchant } = merchantCtx(req);
+  res.json({ current: merchant.currency, installments: availableCurrencies('TEST'), live: availableCurrencies('LIVE'), currentSupported: availableCurrencies('TEST').includes(merchant.currency) });
+});
+
+/**
+ * Change the store's currency. Amounts are never converted, so this is only allowed while nothing
+ * is running in the old currency: no open plans, no unfinished payments, not live yet. The payout
+ * account belongs to the old currency's country, so it is cleared (add it again), and catalog
+ * items keep their old currency (they stop being offered until their price is entered again).
+ */
+r.put('/currency', can('settings'), async (req, res) => {
+  const { merchant, user } = merchantCtx(req);
+  const { currency } = z.object({ currency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/, 'Choose a currency') }).parse(req.body);
+  if (currency === merchant.currency) {
+    res.json(publicMerchant(merchant));
+    return;
+  }
+  const movesMoney = needsPayoutAccount(merchant);
+  if (movesMoney && !availableCurrencies('TEST').includes(currency)) {
+    throw badRequest('currency_not_supported', `Card payments in ${currency} aren't available yet. You can choose: ${availableCurrencies('TEST').join(', ')}.`);
+  }
+  if (!movesMoney && !(CURRENCIES as readonly string[]).includes(currency)) throw badRequest('invalid_input', 'Choose a currency');
+  if (merchant.liveEnabled) throw conflict('live_enabled', 'Your business is live. Contact PennyVault support to change its currency.');
+  const [open, pending] = await Promise.all([
+    db.plan.count({ where: { merchantId: merchant.id, status: { in: ['ACTIVE', 'OVERDUE', 'DEFAULTED'] } } }),
+    db.transaction.count({ where: { merchantId: merchant.id, status: 'PENDING' } }),
+  ]);
+  if (open || pending) throw conflict('plans_running', `You have ${open} plan(s) still running${pending ? ' or payments in progress' : ''} in ${merchant.currency}. Finish or cancel them first.`);
+
+  const updated = await db.$transaction(async (tx) => {
+    // keep each catalog price in the currency it was entered in
+    await tx.product.updateMany({ where: { merchantId: merchant.id, currency: null }, data: { currency: merchant.currency } });
+    return tx.merchant.update({
+      where: { id: merchant.id },
+      data: {
+        currency,
+        settlementBankCode: null,
+        settlementBankName: null,
+        settlementAccountNo: null,
+        settlementAccountName: null,
+        paystackSubaccountTest: null,
+        paystackSubaccountLive: null,
+      },
+    });
+  });
+  await audit({ actorType: 'MERCHANT_USER', actorId: user.id, merchantId: merchant.id, action: 'merchant.currency.update', before: { currency: merchant.currency }, after: { currency }, ip: req.ip });
+  res.json(publicMerchant(updated));
+});
+
 // ================================================================ BANK ACCOUNT
 
-r.get('/banks', can('read'), async (_req, res) => {
-  const cached = await redis.get('paystack:banks');
+/** Banks in the country of the store's currency (Paystack's list, cached for a day). */
+r.get('/banks', can('read'), async (req, res) => {
+  const currency = merchantCtx(req).merchant.currency;
+  const cacheKey = `paystack:banks:${currency}`;
+  const cached = await redis.get(cacheKey);
   if (cached) {
     res.json(JSON.parse(cached));
     return;
   }
-  const banks = (await paystack.listBanks('TEST'))
+  const banks = (await paystack.listBanks({ mode: 'TEST', currency }, bankCountryFor(currency)))
     .filter((b: PaystackBank) => b.active)
     .map((b) => ({ name: b.name, code: b.code }))
     .sort((a, b) => a.name.localeCompare(b.name));
-  await redis.set('paystack:banks', JSON.stringify(banks), 'EX', 24 * 3600);
+  await redis.set(cacheKey, JSON.stringify(banks), 'EX', 24 * 3600);
   res.json(banks);
 });
 
-const bankSchema = z.object({
-  bankCode: z.string().min(2).max(10),
-  accountNumber: z.string().regex(/^\d{10}$/, 'Account numbers are 10 digits'),
-});
+/** Paystack can look up account names in Nigeria and Ghana; elsewhere the store types the name. */
+const canResolve = (currency: string) => currency === 'NGN' || currency === 'GHS' || currency === 'USD';
 
-// Paystack's test mode only resolves a few accounts per day, so use the live key for lookups once you have it.
-const lookupMode = (): Mode => (config.PAYSTACK_SECRET_KEY_LIVE ? 'LIVE' : 'TEST');
+function bankSchema(currency: string) {
+  return z.object({
+    bankCode: z.string().trim().min(2).max(20),
+    accountNumber:
+      currency === 'NGN' || currency === 'USD'
+        ? z.string().regex(/^\d{10}$/, 'Account numbers are 10 digits')
+        : z.string().trim().regex(/^[0-9A-Za-z]{6,20}$/, 'Enter the account number (6 to 20 letters or digits)'),
+    accountName: z.string().trim().min(2).max(120).optional(),
+  });
+}
+
+// Paystack's test mode only resolves a few accounts per day, so use the live key for lookups once
+// the server has one for this currency.
+function lookupTarget(currency: string): PaystackTarget {
+  try {
+    paystackSecret({ mode: 'LIVE', currency });
+    return { mode: 'LIVE', currency };
+  } catch {
+    return { mode: 'TEST', currency };
+  }
+}
 
 /** Show the account name before saving, so the merchant can see it's the right account. */
 r.post('/bank/resolve', can('bank'), async (req, res) => {
   const { merchant } = merchantCtx(req);
-  const body = bankSchema.parse(req.body);
+  const body = bankSchema(merchant.currency).parse(req.body);
   await rateLimit(`bank-resolve:${merchant.id}`, 20, 3600);
-  const account = await paystack.resolveAccount(lookupMode(), body.accountNumber, body.bankCode);
+  if (!canResolve(merchant.currency)) {
+    res.json({ accountName: null, accountNumber: body.accountNumber, typeName: true });
+    return;
+  }
+  const account = await paystack.resolveAccount(lookupTarget(merchant.currency), body.accountNumber, body.bankCode);
   res.json({ accountName: account.account_name, accountNumber: account.account_number });
 });
 
 /** Save the payout account and create the Paystack subaccount (step 3 of onboarding). */
 r.post('/bank', can('bank'), async (req, res) => {
   const { merchant, user } = merchantCtx(req);
-  const body = bankSchema.extend({ bankName: z.string().max(100).optional() }).parse(req.body);
+  const body = bankSchema(merchant.currency).extend({ bankName: z.string().max(100).optional() }).parse(req.body);
   await rateLimit(`bank-save:${merchant.id}`, 10, 3600);
+  if (!isPaystackCurrency(merchant.currency)) {
+    throw badRequest('currency_not_supported', `Card payments in ${merchant.currency} aren't available. Change your currency in Settings first.`);
+  }
 
-  const account = await paystack.resolveAccount(lookupMode(), body.accountNumber, body.bankCode);
+  let account: { account_name: string };
+  if (canResolve(merchant.currency)) account = await paystack.resolveAccount(lookupTarget(merchant.currency), body.accountNumber, body.bankCode);
+  else if (body.accountName) account = { account_name: body.accountName };
+  else throw badRequest('invalid_input', 'Enter the account name exactly as your bank shows it.', { accountName: 'Enter the account name' });
   let updated = await db.merchant.update({
     where: { id: merchant.id },
     data: {

@@ -3,14 +3,12 @@ import argon2 from 'argon2';
 import { authenticator } from 'otplib';
 import { config } from '../src/config';
 import { encrypt } from '../src/lib/crypto';
+import { FLAG_DEFS } from '../src/lib/flags';
 
 const db = new PrismaClient();
 
-const FLAGS: { key: string; enabled: boolean; description: string }[] = [
-  { key: 'sms_enabled', enabled: true, description: 'Send SMS (OTP, receipts, reminders) as well as email' },
-  { key: 'autopay_enabled', enabled: true, description: 'Allow automatic card charges on due dates' },
-  { key: 'signups_enabled', enabled: true, description: 'Allow new merchants to sign up' },
-];
+// Every switch the code reads (lib/flags.ts), created with its default. Staff change them in the console.
+const FLAGS = Object.entries(FLAG_DEFS).map(([key, d]) => ({ key, enabled: d.fallback, description: d.description }));
 
 async function main() {
   for (const f of FLAGS) {

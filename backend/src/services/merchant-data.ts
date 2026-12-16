@@ -92,6 +92,7 @@ export async function overview(s: Scope, currency: string) {
       defaulted: count('DEFAULTED'),
       completed: count('COMPLETED') + count('PAID_OFF'),
       cancelled: count('CANCELLED'),
+      writtenOff: count('WRITTEN_OFF'),
     },
     outstandingKobo: sum(outstanding._sum.amountKobo) + sum(outstanding._sum.lateFeeKobo),
     dueNext30Kobo: sum(due30._sum.amountKobo) + sum(due30._sum.lateFeeKobo),
@@ -250,6 +251,7 @@ export const PLAN_FILTERS = {
   defaulted: ['DEFAULTED'],
   completed: ['COMPLETED', 'PAID_OFF'],
   cancelled: ['CANCELLED'],
+  written_off: ['WRITTEN_OFF'],
 } satisfies Record<string, PlanStatus[] | undefined>;
 export type PlanFilter = keyof typeof PLAN_FILTERS;
 
@@ -363,7 +365,8 @@ export async function planDetail(s: Scope, id: string, currency: string) {
     },
   });
   if (!p) return null;
-  const terms = (p.terms ?? {}) as { quote?: { schedule?: { sequence: number; chargeKobo: string }[]; customerTotalKobo?: string; convenienceFeeKobo?: string; feePaidBy?: string } };
+  const rules = await db.planRules.findUnique({ where: { merchantId: s.merchantId }, select: { collectionsEmail: true, defaultAction: true } });
+  const terms = (p.terms ?? {}) as { currency?: string; quote?: { schedule?: { sequence: number; chargeKobo: string }[]; customerTotalKobo?: string; convenienceFeeKobo?: string; feePaidBy?: string } };
   const charges = new Map((terms.quote?.schedule ?? []).map((l) => [l.sequence, BigInt(l.chargeKobo)]));
   const a = p.authorization;
   return {
@@ -389,6 +392,14 @@ export async function planDetail(s: Scope, id: string, currency: string) {
       createdAt: p.createdAt,
       completedAt: p.completedAt,
       cancelledAt: p.cancelledAt,
+      currency: terms.currency ?? currency,
+      // defaulted plans (plan-defaults.ts)
+      chargesStopped: p.chargesStopped,
+      collectionsAt: p.collectionsAt,
+      writtenOffAt: p.writtenOffAt,
+      writtenOffKobo: p.writtenOffKobo,
+      collectionsPartner: Boolean(rules?.collectionsEmail),
+      defaultAction: rules?.defaultAction ?? 'KEEP_CHARGING',
     },
     customer: { id: p.customer.id, name: fullName(p.customer), email: p.customer.email, phone: p.customer.phone, verified: Boolean(p.customer.emailVerifiedAt) },
     card: a ? { brand: a.cardType, last4: a.last4, expMonth: a.expMonth, expYear: a.expYear, bank: a.bank, active: !a.revokedAt } : null,

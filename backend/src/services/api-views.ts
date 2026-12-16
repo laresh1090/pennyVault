@@ -56,6 +56,13 @@ export function apiPlan(p: ApiPlanRow) {
     createdAt: p.createdAt,
     completedAt: p.completedAt,
     cancelledAt: p.cancelledAt,
+    /** no automatic charges (the store, or its setting for defaulted plans, stopped them) */
+    chargesStopped: p.chargesStopped,
+    /** when a defaulted plan was sent to the store's collections partner */
+    collectionsAt: p.collectionsAt,
+    /** WRITTEN_OFF plans: when, and what was still unpaid */
+    writtenOffAt: p.writtenOffAt,
+    writtenOffKobo: p.writtenOffKobo,
   };
 }
 

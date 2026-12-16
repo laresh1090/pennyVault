@@ -71,6 +71,15 @@ enum PlanStatus {
   PAID_OFF   // customer paid everything early
   DEFAULTED  // overdue longer than the grace period
   CANCELLED
+  WRITTEN_OFF // defaulted, and the store stopped collecting: the rest is a loss (closed)
+}
+
+/// What happens when a plan defaults (overdue past the grace days). The store chooses.
+enum DefaultAction {
+  KEEP_CHARGING  // keep trying the saved card on its retry days (the plan stays open)
+  STOP_CHARGING  // no more automatic charges; the buyer can still pay from the portal
+  COLLECTIONS    // stop charging and send the debt to the store's collections partner
+  WRITE_OFF      // close the plan; what is unpaid is written off
 }
 
 enum ReleaseStatus {
@@ -142,7 +151,7 @@ model Merchant {
   reviewNote             String?
   submittedAt            DateTime?
   approvedAt             DateTime?
-  pvFeeBps               Int            @default(150)
+  pvFeeBps               Int            @default(500) // new stores get the platform default (PlatformSetting fee.default_bps)
   pvFeeCapKobo           BigInt?
   settlementBankCode     String?
   settlementBankName     String?
@@ -167,6 +176,7 @@ model Merchant {
   affiliateProgram AffiliateProgram?
   harjota          HarjotaWorkspace?
   outlets          HarjotaOutlet[]
+  flags            MerchantFlag[]
 }
 
 model MerchantUser {
@@ -217,6 +227,8 @@ model PlanRules {
   reminderDaysBefore     Int[]         @default([3, 1])
   retryDays              Int[]         @default([1, 3]) // retry failed autopay 1 and 3 days after due date
   termsText              String?
+  defaultAction          DefaultAction @default(KEEP_CHARGING)
+  collectionsEmail       String?       // the store's collections partner (COLLECTIONS)
   updatedAt              DateTime      @updatedAt
 }
 
@@ -314,6 +326,7 @@ model CheckoutSession {
   tenure            Int?
   quote             Json?          // frozen numbers the customer agreed to
   customerDraft     Json?          // name/email/phone before OTP is verified
+  prefill           Json?          // buyer details the store's server sent (POST /v1/sessions): fills the form
   customerId        String?
   customer          Customer?      @relation(fields: [customerId], references: [id])
   checkoutTokenHash String?        // proves the verified person is the one paying
@@ -360,6 +373,10 @@ model Plan {
   updatedAt       DateTime              @updatedAt
   completedAt     DateTime?
   cancelledAt     DateTime?
+  chargesStopped  Boolean               @default(false) // no automatic charges (default action or the store)
+  collectionsAt   DateTime?             // sent to the store's collections partner
+  writtenOffAt    DateTime?
+  writtenOffKobo  BigInt?               // what was still unpaid when it was written off
 
   installments Installment[]
   transactions Transaction[]
@@ -406,6 +423,7 @@ model Transaction {
   status          TxnStatus    @default(PENDING)
   paystackRef     String       @unique
   channel         String?
+  currency        String       @default("NGN") // also picks the Paystack account (lib/paystack.ts)
   amountKobo      BigInt
   paystackFeeKobo BigInt       @default(0)
   pvFeeKobo       BigInt       @default(0)
@@ -569,6 +587,25 @@ model FeatureFlag {
   key         String   @id
   enabled     Boolean  @default(false)
   description String?
+  updatedAt   DateTime @updatedAt
+}
+
+/// A feature switched on or off for one store, over the global FeatureFlag (lib/flags.ts).
+model MerchantFlag {
+  merchantId String
+  merchant   Merchant @relation(fields: [merchantId], references: [id], onDelete: Cascade)
+  key        String
+  enabled    Boolean
+  updatedAt  DateTime @updatedAt
+
+  @@id([merchantId, key])
+}
+
+/// Settings PennyVault staff change in the console (services/platform-settings.ts).
+model PlatformSetting {
+  key         String   @id
+  value       Json
+  updatedById String?
   updatedAt   DateTime @updatedAt
 }
 

@@ -5,7 +5,8 @@ import { isProd } from '../../config';
 import { AppError, badRequest, unauthorized } from '../../lib/errors';
 import { sha256 } from '../../lib/crypto';
 import { rateLimit } from '../../lib/ratelimit';
-import { readPortalToken } from '../../lib/paylink';
+import { PORTAL_LINK_DAYS, readPortalToken } from '../../lib/paylink';
+import { redis } from '../../redis';
 import { createSession, destroySession, getSession } from '../../lib/sessions';
 import { emailSchema, nameSchema, normalizeNgPhone } from '../../lib/validate';
 import { checkOtp, issueOtp, maskEmail, OTP_RESEND_SECONDS } from '../../services/otp';
@@ -119,6 +120,10 @@ portalRouter.post('/auth/link', async (req, res) => {
   }
   const customer = await db.customer.findUnique({ where: { id: check.customerId }, select: { id: true } });
   if (!customer) throw badRequest('link_invalid', "This sign-in link isn't valid. Ask for a code with your email instead.");
+  // A link signs in once: a forwarded or leaked email can't be used again. Remembered for as long
+  // as the link could still work.
+  const first = await redis.set(`portal-link-used:${sha256(link)}`, '1', 'EX', PORTAL_LINK_DAYS * 86_400, 'NX');
+  if (first !== 'OK') throw new AppError(410, 'link_used', 'This sign-in link was already used. Ask for a code with your email instead.');
   // A link proves this one customer (one mode). Signing in with a code shows test and live together.
   const token = await createSession({ kind: 'customer', customerIds: [customer.id], via: 'link' });
   res.json({ token });

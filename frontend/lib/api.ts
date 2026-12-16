@@ -218,7 +218,12 @@ export interface PlanRules {
   priceSource: PriceSource;
   discovery: Discovery;
   termsText: string | null;
+  defaultAction: DefaultAction;
+  collectionsEmail: string | null;
 }
+
+/** What happens when a plan defaults (missed payments past the grace days). */
+export type DefaultAction = "KEEP_CHARGING" | "STOP_CHARGING" | "COLLECTIONS" | "WRITE_OFF";
 
 export interface ApiKeyView {
   mode: "test" | "live";

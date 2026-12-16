@@ -19,10 +19,11 @@ import type { Mode, ReconciliationRun, Transaction } from '@prisma/client';
 import { db, toJson } from '../db';
 import { config } from '../config';
 import { logger } from '../logger';
-import { paystack, type ListedTransaction } from '../lib/paystack';
+import { accountOf, paystack, paystackAccounts, type ListedTransaction, type PaystackTarget } from '../lib/paystack';
 import { today } from '../lib/dates';
 import { confirmPayment, isAutoCharge } from './payments';
 import { notify } from './notifications';
+import { emitPaymentEvent } from './merchant-webhooks';
 import { compareSuccess, eachLimit, isAbandoned, STALE_AFTER_MS, type Mismatch } from './reconcile-rules';
 
 const BATCH = 200;
@@ -32,18 +33,18 @@ const PARALLEL = 5;
 const MAX_LIST_PAGES = 100;
 
 
-/** Paystack's payments created in [from, to], by reference. null if the list could not be read whole. */
-async function paystackPayments(mode: Mode, from: Date, to: Date): Promise<Map<string, ListedTransaction> | null> {
+/** One Paystack account's payments created in [from, to], by reference. null if the list could not be read whole. */
+async function paystackPayments(target: PaystackTarget, from: Date, to: Date): Promise<Map<string, ListedTransaction> | null> {
   const out = new Map<string, ListedTransaction>();
   try {
     for (let page = 1; page <= MAX_LIST_PAGES; page++) {
-      const r = await paystack.listTransactions(mode, { from, to, page, perPage: 100 });
+      const r = await paystack.listTransactions(target, { from, to, page, perPage: 100 });
       for (const row of r.rows) out.set(row.reference, row);
       if (page >= r.pageCount || r.rows.length === 0) return out;
     }
     return out; // very busy day: the rest are verified one by one
   } catch (err) {
-    logger.warn({ err, mode }, '[reconcile] Paystack list failed; checking payments one by one');
+    logger.warn({ err, account: typeof target === 'string' ? 'main' : target.currency }, '[reconcile] Paystack list failed; checking payments one by one');
     return null;
   }
 }
@@ -64,7 +65,7 @@ async function* pages<T extends { id: string }>(load: (cursor: string | null) =>
 /** Modes we can check: test always works (mock or test key); live only with a live key. */
 export function reconcilableModes(): Mode[] {
   const modes: Mode[] = ['TEST'];
-  if (config.PAYSTACK_SECRET_KEY_LIVE || config.PAYSTACK_MOCK) modes.push('LIVE');
+  if (config.PAYSTACK_SECRET_KEY_LIVE || Object.keys(config.PAYSTACK_ACCOUNTS_LIVE).length || config.PAYSTACK_MOCK) modes.push('LIVE');
   return modes;
 }
 
@@ -92,11 +93,14 @@ export async function reconcile(mode: Mode, now: Date = new Date()): Promise<Rec
       else if (r.outcome === 'review') add(t, 'needs_review', r.reason);
       else if (r.outcome === 'pending' && isAbandoned(t.createdAt, now)) {
         if (t.kind === 'INSTALLMENT' && isAutoCharge(t)) add(t, 'charge_stuck', 'Automatic charge still pending after a day');
-        else
-          await db.transaction.updateMany({
+        else {
+          const closed = await db.transaction.updateMany({
             where: { id: t.id, status: 'PENDING' },
             data: { status: 'FAILED', failureReason: 'Not completed (abandoned)' },
           });
+          // the buyer left Paystack's page without paying: the store's server hears about it
+          if (closed.count) await emitPaymentEvent('payment.failed', t, { extra: { reason: 'abandoned' } });
+        }
       }
     } catch (err) {
       add(t, 'verify_error', err instanceof Error ? err.message : String(err));
@@ -106,24 +110,25 @@ export async function reconcile(mode: Mode, now: Date = new Date()): Promise<Rec
   // 2. the last 24 hours' successes, against Paystack's list (payments can be created a while
   //    before they are paid, so the list starts two days back)
   const since = new Date(now.getTime() - 24 * 3_600_000);
-  const listed = await paystackPayments(mode, new Date(now.getTime() - 48 * 3_600_000), now);
+  //    Each Paystack account (one per currency, lib/paystack.ts) has its own list.
+  const lists = new Map<string, Map<string, ListedTransaction> | null>();
+  for (const a of paystackAccounts(mode)) lists.set(a.account, await paystackPayments(a.target, new Date(now.getTime() - 48 * 3_600_000), now));
   const missing: { t: Transaction; currency: string }[] = [];
   for await (const t of pages((cursor) =>
     db.transaction.findMany({
       where: { ...after(cursor), mode, status: 'SUCCESS', manual: false, paidAt: { gte: since, lt: now } },
-      include: { merchant: { select: { currency: true } } },
       orderBy: { id: 'asc' },
       take: BATCH,
     }),
   )) {
     checked++;
-    const theirs = listed?.get(t.paystackRef);
-    if (theirs) for (const p of compareSuccess({ amountKobo: t.amountKobo, currency: t.merchant.currency }, theirs)) add(t, p.kind, p.detail);
-    else missing.push({ t, currency: t.merchant.currency });
+    const theirs = lists.get(accountOf({ mode, currency: t.currency }))?.get(t.paystackRef);
+    if (theirs) for (const p of compareSuccess({ amountKobo: t.amountKobo, currency: t.currency }, theirs)) add(t, p.kind, p.detail);
+    else missing.push({ t, currency: t.currency });
   }
   await eachLimit(missing, PARALLEL, async ({ t, currency }) => {
     try {
-      const v = await paystack.verify(mode, t.paystackRef);
+      const v = await paystack.verify({ mode, currency }, t.paystackRef);
       for (const p of compareSuccess({ amountKobo: t.amountKobo, currency }, v)) add(t, p.kind, p.detail);
     } catch (err) {
       add(t, 'verify_error', err instanceof Error ? err.message : String(err));

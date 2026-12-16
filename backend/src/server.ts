@@ -5,6 +5,7 @@ import { db } from './db';
 import { redis } from './redis';
 import { closeQueues, scheduleRepeatingJobs, startWorkers } from './jobs/queue';
 import { flushMonitoring, initMonitoring } from './lib/monitoring';
+import { startHeartbeat } from './lib/heartbeat';
 
 void initMonitoring('api');
 
@@ -27,6 +28,7 @@ server.headersTimeout = 66_000;
 const workers = config.WORKER_IN_API && config.REDIS_URL ? startWorkers() : [];
 if (workers.length) {
   logger.info('Job worker running inside the API (WORKER_IN_API=true)');
+  startHeartbeat();
   scheduleRepeatingJobs().catch((err) => logger.error({ err }, '[jobs] could not schedule the repeating jobs'));
 }
 

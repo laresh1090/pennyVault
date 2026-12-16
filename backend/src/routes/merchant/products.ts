@@ -85,11 +85,26 @@ r.put('/rules', can('settings'), async (req, res) => {
         .max(5_000)
         .transform((v) => v || null)
         .nullable(),
+      // what happens when a plan defaults (plan-defaults.ts)
+      defaultAction: z.enum(['KEEP_CHARGING', 'STOP_CHARGING', 'COLLECTIONS', 'WRITE_OFF']),
+      // the debt collection agency the store works with (needed for COLLECTIONS)
+      collectionsEmail: z
+        .string()
+        .trim()
+        .max(200)
+        .transform((v) => v.toLowerCase() || null)
+        .pipe(emailSchema.nullable())
+        .nullable(),
     })
     .partial()
     .parse(req.body);
 
   const before = await db.planRules.findUniqueOrThrow({ where: { merchantId: merchant.id } });
+  const defaultAction = body.defaultAction ?? before.defaultAction;
+  const collectionsEmail = body.collectionsEmail === undefined ? before.collectionsEmail : body.collectionsEmail;
+  if (defaultAction === 'COLLECTIONS' && !collectionsEmail) {
+    throw badRequest('invalid_input', "Add your collections partner's email to send defaulted plans to collections.", { collectionsEmail: ['Required when defaulted plans go to collections'] });
+  }
   const minPrice = body.minPriceKobo ?? before.minPriceKobo;
   const maxPrice = body.maxPriceKobo === undefined ? before.maxPriceKobo : body.maxPriceKobo;
   if (maxPrice != null && maxPrice < minPrice) {

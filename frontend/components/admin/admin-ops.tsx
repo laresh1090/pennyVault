@@ -64,7 +64,7 @@ interface SettlementList {
   from: string;
   to: string;
   merchants: { merchantId: string; merchant: string; currency: string; card: CardSums; offline: { count: number; amountKobo: string; pvFeeKobo: string }; feesOwed: { kobo: string; payments: number } }[];
-  totals: { card: CardSums; offline: { count: number; amountKobo: string; pvFeeKobo: string }; feesOwedKobo: string };
+  totals: { currency: string; card: CardSums; offline: { count: number; amountKobo: string; pvFeeKobo: string }; feesOwedKobo: string }[];
   payouts: Payout[];
   payoutsError: string | null;
 }
@@ -88,12 +88,22 @@ export function SettlementsView() {
       {!data && !error && <Loading />}
       {data && (
         <>
-          <div className="row g-3 mb-3">
-            <div className="col-xl-3 col-sm-6"><Stat label="Card payments" icon="fa-credit-card" value={money(data.totals.card.amountKobo)} sub={`${data.totals.card.count} payment(s)`} /></div>
-            <div className="col-xl-3 col-sm-6"><Stat label="Merchant share" icon="fa-building-columns" value={money(data.totals.card.merchantNetKobo)} sub="paid out by Paystack" /></div>
-            <div className="col-xl-3 col-sm-6"><Stat label="Platform fees" icon="fa-coins" value={money(data.totals.card.pvFeeKobo)} sub="taken by the split" /></div>
-            <div className="col-xl-3 col-sm-6"><Stat label="Offline fees owed" icon="fa-hand-holding-dollar" value={money(data.totals.feesOwedKobo)} sub="not collected yet, all dates" /></div>
-          </div>
+          {data.totals.length === 0 && (
+            <div className="row g-3 mb-3">
+              <div className="col-xl-3 col-sm-6"><Stat label="Card payments" icon="fa-credit-card" value={money(0)} sub="0 payment(s)" /></div>
+            </div>
+          )}
+          {data.totals.map((t) => (
+            <div key={t.currency} className="mb-3">
+              {data.totals.length > 1 && <div className="d-label mb-2">{t.currency}</div>}
+              <div className="row g-3">
+                <div className="col-xl-3 col-sm-6"><Stat label="Card payments" icon="fa-credit-card" value={money(t.card.amountKobo, t.currency)} sub={`${t.card.count} payment(s)`} /></div>
+                <div className="col-xl-3 col-sm-6"><Stat label="Merchant share" icon="fa-building-columns" value={money(t.card.merchantNetKobo, t.currency)} sub="paid out by Paystack" /></div>
+                <div className="col-xl-3 col-sm-6"><Stat label="Platform fees" icon="fa-coins" value={money(t.card.pvFeeKobo, t.currency)} sub="taken by the split" /></div>
+                <div className="col-xl-3 col-sm-6"><Stat label="Offline fees owed" icon="fa-hand-holding-dollar" value={money(t.feesOwedKobo, t.currency)} sub="not collected yet, all dates" /></div>
+              </div>
+            </div>
+          ))}
 
           <div className="d-card mb-3">
             <div className="d-card-head"><h4>By merchant</h4><span className="fs-13">{data.from} to {data.to}</span></div>
@@ -328,6 +338,7 @@ interface FailedJob {
 
 interface Health {
   queue: "redis" | "inline";
+  worker: { ok: boolean; lastSeen: string | null; host: string | null } | null;
   queues: Record<string, Record<string, number>> | null;
   failedJobs: FailedJob[];
   paystackEvents: { id: string; mode: Mode; event: string; error: string | null; receivedAt: string }[];
@@ -350,7 +361,7 @@ export function HealthView({ initialTab }: { initialTab?: string }) {
 
 function Card({ title, icon, ok, children }: { title: string; icon: string; ok: boolean; children: React.ReactNode }) {
   return (
-    <div className="col-md-6 col-xl-3">
+    <div className="col-md-6 col-xl">
       <div className="d-card d-card-body h-100">
         <div className="d-flex justify-content-between align-items-center mb-2">
           <h4 className="mb-0"><i className={`fa-regular ${icon} id-color me-2`}></i>{title}</h4>
@@ -394,6 +405,9 @@ function JobsPanel() {
       <div className="row g-3 mb-3">
         <Card title="Job queue" icon="fa-gears" ok={failedCount === 0}>
           {data.queue === "inline" ? "No Redis: jobs run straight away inside the API (development)." : `${waiting} waiting · ${failedCount} failed`}
+        </Card>
+        <Card title="Worker" icon="fa-server" ok={!data.worker || data.worker.ok}>
+          {!data.worker ? "Jobs run inside the API (no Redis)." : data.worker.lastSeen ? `${data.worker.ok ? "Running" : "Not seen lately"} · last seen ${when(data.worker.lastSeen)}${data.worker.host ? ` on ${data.worker.host}` : ""}` : "Never seen. Start it with npm run worker."}
         </Card>
         <Card title="Paystack events" icon="fa-bolt" ok={data.paystackEvents.length === 0}>{data.paystackEvents.length} not processed</Card>
         <Card title="Emails" icon="fa-envelope" ok={!e.failed}>Last 7 days: {e.sent ?? 0} sent · {e.failed ?? 0} failed · {e.queued ?? 0} queued</Card>

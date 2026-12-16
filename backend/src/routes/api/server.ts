@@ -4,10 +4,15 @@ import type { ApiKey, Merchant, PlanRules, Prisma } from '@prisma/client';
 import { db } from '../../db';
 import { config } from '../../config';
 import { sha256 } from '../../lib/crypto';
-import { AppError, notFound } from '../../lib/errors';
+import { AppError, badRequest, notFound } from '../../lib/errors';
 import { rateLimit } from '../../lib/ratelimit';
 import { apiPlan, apiPlanInclude } from '../../services/api-views';
 import { releaseItem } from '../../services/plan-actions';
+import { recordOfflinePayment, voidOfflinePayment } from '../../services/offline-payments';
+import { OFFLINE_METHODS } from '../../services/offline-rules';
+import { resumeCharges, sendToCollections, stopCharges, writeOffPlan } from '../../services/plan-defaults';
+import { parseDay } from '../../lib/dates';
+import { callingCodeFor, emailSchema, nameSchema, normalizePhone } from '../../lib/validate';
 import { resolveForDashboard } from '../../services/widget-resolve';
 import { publicQuote } from '../public/widget';
 
@@ -19,6 +24,10 @@ import { publicQuote } from '../public/widget';
  *   GET  /v1/plans?merchantRef=&status=&limit=&startingAfter=
  *   GET  /v1/plans/:id
  *   POST /v1/plans/:id/release           the store handed the item over
+ *   POST /v1/plans/:id/offline-payments  the buyer paid the store directly (cash, transfer, POS)
+ *   POST /v1/plans/:id/offline-payments/:reference/void   undo one recorded by mistake
+ *   POST /v1/plans/:id/charges/stop | /charges/resume      automatic charges off / on
+ *   POST /v1/plans/:id/collections | /write-off            a defaulted plan (plan-defaults.ts)
  *
  * Auth: "Authorization: Bearer sk_test_..." (or sk_live_...). The key decides the store and the
  * mode. There are no CORS headers: a browser can't call these, and the secret key must never be
@@ -84,6 +93,15 @@ const sessionBody = z
     item: z.object({ name: z.string().trim().min(1).max(160), priceKobo: kobo, imageUrl: z.string().trim().url().max(500).optional() }).optional(),
     merchantRef: z.string().trim().min(1).max(100).optional(),
     returnUrl: returnUrl.optional(),
+    /** the buyer, if the store knows them: the checkout form starts filled in (they can still change it) */
+    customer: z
+      .object({
+        firstName: nameSchema.optional(),
+        lastName: nameSchema.optional(),
+        email: emailSchema.optional(),
+        phone: z.string().trim().max(25).optional(),
+      })
+      .optional(),
     expiresInMinutes: z.number().int().min(5).max(1440).default(60),
   })
   .refine((b) => Boolean(b.product) !== Boolean(b.item), { message: 'Send either product or item, not both', path: ['product'] });
@@ -107,6 +125,13 @@ serverApiRouter.post('/sessions', requireSecretKey, async (req, res) => {
   // "server sessions only" is exactly what this is.
   const r = await resolveForDashboard({ merchant, rules, mode }, resolveInput);
   if (!r.ok) throw new AppError(422, r.reason, r.message);
+  let prefill: Record<string, string> | null = null;
+  if (body.customer) {
+    const c = body.customer;
+    const phone = c.phone ? normalizePhone(c.phone, callingCodeFor(r.item.currency)) : null;
+    if (c.phone && !phone) throw new AppError(400, 'invalid_input', 'Some fields are missing or invalid.', { 'customer.phone': ['Not a valid phone number'] });
+    prefill = Object.fromEntries(Object.entries({ firstName: c.firstName, lastName: c.lastName, email: c.email, phone }).filter(([, v]) => v)) as Record<string, string>;
+  }
 
   const s = await db.checkoutSession.create({
     data: {
@@ -121,6 +146,7 @@ serverApiRouter.post('/sessions', requireSecretKey, async (req, res) => {
       priceFromPage: false,
       merchantRef: body.merchantRef ?? null,
       returnUrl: body.returnUrl ?? null,
+      prefill: prefill ?? undefined,
       expiresAt: new Date(Date.now() + body.expiresInMinutes * 60_000),
     },
   });
@@ -161,7 +187,7 @@ serverApiRouter.get('/sessions/:id', requireSecretKey, async (req, res) => {
 
 const listQuery = z.object({
   merchantRef: z.string().trim().min(1).max(100).optional(),
-  status: z.enum(['ACTIVE', 'OVERDUE', 'DEFAULTED', 'COMPLETED', 'PAID_OFF', 'CANCELLED']).optional(),
+  status: z.enum(['ACTIVE', 'OVERDUE', 'DEFAULTED', 'COMPLETED', 'PAID_OFF', 'CANCELLED', 'WRITTEN_OFF']).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(20),
   startingAfter: z.string().trim().min(1).max(40).optional(),
 });
@@ -198,5 +224,69 @@ serverApiRouter.get('/plans/:id', requireSecretKey, async (req, res) => {
 serverApiRouter.post('/plans/:id/release', requireSecretKey, async (req, res) => {
   const { merchant, mode, key } = ctx(req);
   await releaseItem({ merchantId: merchant.id, mode }, req.params.id, { userId: key.id, type: 'API_KEY', ip: req.ip });
+  res.json(apiPlan(await loadPlan(req, req.params.id)));
+});
+
+// ---------------------------------------------------------------- offline payments
+
+const offlineBody = z.object({
+  sequence: z.number().int().min(1).max(60),
+  method: z.enum(OFFLINE_METHODS),
+  /** the day the buyer paid, YYYY-MM-DD (today or earlier) */
+  paidOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD'),
+  reference: z.string().trim().max(100).optional(),
+  note: z.string().trim().max(500).optional(),
+});
+
+const apiActor = (req: Parameters<RequestHandler>[0]) => ({ userId: ctx(req).key.id, ip: req.ip, type: 'API_KEY' as const });
+
+/** The buyer paid the store directly: that installment is paid. Same rules as the dashboard. */
+serverApiRouter.post('/plans/:id/offline-payments', requireSecretKey, async (req, res) => {
+  const { merchant, mode } = ctx(req);
+  const body = offlineBody.parse(req.body);
+  let paidOn: Date;
+  try {
+    paidOn = parseDay(body.paidOn);
+  } catch {
+    throw badRequest('bad_date', 'paidOn is not a real date.');
+  }
+  const r = await recordOfflinePayment({ merchantId: merchant.id, mode }, req.params.id, { ...body, paidOn, reference: body.reference || undefined, note: body.note || undefined }, apiActor(req));
+  res.status(201).json({ reference: r.reference, sequence: r.sequence, amountKobo: r.amountKobo, currency: r.currency, planStatus: r.planStatus, plan: apiPlan(await loadPlan(req, req.params.id)) });
+});
+
+/** Undo an offline payment recorded by mistake (by its reference, pv_off_...). */
+serverApiRouter.post('/plans/:id/offline-payments/:reference/void', requireSecretKey, async (req, res) => {
+  const { merchant, mode } = ctx(req);
+  const { reason } = z.object({ reason: z.string().trim().min(3).max(300) }).parse(req.body);
+  const txn = await db.transaction.findFirst({ where: { paystackRef: req.params.reference, planId: req.params.id, merchantId: merchant.id, mode, manual: true }, select: { id: true } });
+  if (!txn) throw notFound('Offline payment');
+  const r = await voidOfflinePayment({ merchantId: merchant.id, mode }, req.params.id, txn.id, reason, apiActor(req));
+  res.json({ ...r, plan: apiPlan(await loadPlan(req, req.params.id)) });
+});
+
+// ---------------------------------------------------------------- defaulted plans
+
+const defaultActor = (req: Parameters<RequestHandler>[0]) => ({ type: 'API_KEY' as const, id: ctx(req).key.id, ip: req.ip });
+const scopeOf = (req: Parameters<RequestHandler>[0]) => ({ merchantId: ctx(req).merchant.id, mode: ctx(req).mode });
+
+serverApiRouter.post('/plans/:id/charges/stop', requireSecretKey, async (req, res) => {
+  await stopCharges(scopeOf(req), req.params.id, defaultActor(req));
+  res.json(apiPlan(await loadPlan(req, req.params.id)));
+});
+
+serverApiRouter.post('/plans/:id/charges/resume', requireSecretKey, async (req, res) => {
+  await resumeCharges(scopeOf(req), req.params.id, defaultActor(req));
+  res.json(apiPlan(await loadPlan(req, req.params.id)));
+});
+
+serverApiRouter.post('/plans/:id/collections', requireSecretKey, async (req, res) => {
+  const { note } = z.object({ note: z.string().trim().max(500).optional() }).parse(req.body ?? {});
+  await sendToCollections(scopeOf(req), req.params.id, defaultActor(req), note || undefined);
+  res.json(apiPlan(await loadPlan(req, req.params.id)));
+});
+
+serverApiRouter.post('/plans/:id/write-off', requireSecretKey, async (req, res) => {
+  const { reason } = z.object({ reason: z.string().trim().min(3).max(300) }).parse(req.body);
+  await writeOffPlan(scopeOf(req), req.params.id, defaultActor(req), reason);
   res.json(apiPlan(await loadPlan(req, req.params.id)));
 });

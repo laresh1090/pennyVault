@@ -21,7 +21,6 @@ import { decrypt, randomString } from '../lib/crypto';
 import { FetchBlocked, postJson } from '../lib/safe-fetch';
 import { enqueue } from '../jobs/queue';
 import { apiPayment, apiPlan, apiPlanInclude } from './api-views';
-import { termsOf } from './collections-rules';
 import { eventIdFor, nextAttemptAt, signatureHeader, TEST_EVENT, type WebhookEvent } from './webhook-rules';
 
 export const newWebhookSecret = () => `whsec_${randomString(32)}`;
@@ -76,21 +75,33 @@ export function emitPlanEvent(type: WebhookEvent, plan: { id: string; merchantId
   });
 }
 
-/** A payment event (payment.succeeded, payment.failed): the payment and its plan. */
-export function emitPaymentEvent(type: WebhookEvent, txn: Pick<Transaction, 'id' | 'merchantId' | 'mode' | 'planId'>) {
-  if (!txn.planId) return Promise.resolve();
+/**
+ * A payment event (payment.succeeded, payment.failed, payment.refunded...): the payment and its
+ * plan. A first payment that never went through has no plan yet: then `plan` is null and
+ * `checkout` says which checkout (and your merchantRef) it was for. `opts.key` tells apart several
+ * events of one type about the same payment (one per refund); `opts.extra` is added to data.
+ */
+export function emitPaymentEvent(
+  type: WebhookEvent,
+  txn: Pick<Transaction, 'id' | 'merchantId' | 'mode' | 'planId'> & { checkoutId?: string | null },
+  opts: { key?: string; extra?: Record<string, unknown> } = {},
+) {
+  if (!txn.planId && !txn.checkoutId) return Promise.resolve();
   const planId = txn.planId;
   return emitEvent({
     merchantId: txn.merchantId,
     mode: txn.mode,
     type,
-    key: `${type}:${txn.id}`,
+    key: `${type}:${opts.key ?? txn.id}`,
     data: async () => {
-      const [x, plan] = await Promise.all([
-        db.transaction.findUniqueOrThrow({ where: { id: txn.id }, include: { installment: { select: { sequence: true } } } }),
-        db.plan.findUniqueOrThrow({ where: { id: planId }, include: apiPlanInclude }),
-      ]);
-      return { payment: apiPayment(x, x.installment?.sequence ?? null, termsOf(plan.terms).currency), plan: apiPlan(plan) };
+      const x = await db.transaction.findUniqueOrThrow({ where: { id: txn.id }, include: { installment: { select: { sequence: true } } } });
+      const payment = apiPayment(x, x.installment?.sequence ?? null, x.currency);
+      if (planId) {
+        const plan = await db.plan.findUniqueOrThrow({ where: { id: planId }, include: apiPlanInclude });
+        return { payment, plan: apiPlan(plan), ...opts.extra };
+      }
+      const c = x.checkoutId ? await db.checkoutSession.findUnique({ where: { id: x.checkoutId }, select: { id: true, merchantRef: true, itemName: true, status: true } }) : null;
+      return { payment, plan: null, checkout: c ? { id: c.id, merchantRef: c.merchantRef, item: c.itemName, status: c.status } : null, ...opts.extra };
     },
   });
 }

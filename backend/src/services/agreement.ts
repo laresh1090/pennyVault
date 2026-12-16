@@ -15,7 +15,7 @@ import { createHash } from 'node:crypto';
 import { formatBps, formatLongDate, formatMoney, listDays } from '../lib/format';
 import type { Quote } from './quote';
 
-export const AGREEMENT_VERSION = '2026-12-13.2';
+export const AGREEMENT_VERSION = '2026-12-16.1';
 
 export interface AgreementStore {
   businessName: string;
@@ -31,6 +31,8 @@ export interface AgreementRules {
   retryDays: number[];
   reminderDaysBefore: number[];
   termsText: string | null;
+  /** what the store does when a plan defaults (PlanRules.defaultAction); older callers: keep charging */
+  defaultAction?: 'KEEP_CHARGING' | 'STOP_CHARGING' | 'COLLECTIONS' | 'WRITE_OFF';
 }
 
 export interface AgreementInput {
@@ -107,6 +109,12 @@ export function buildAgreement(input: AgreementInput): Agreement {
       ? `If a payment is still unpaid ${rules.graceDays} days after its due date, the plan is in default. The store may then cancel the plan and handle the money you have paid as described in section 7.`
       : `If a payment is not made on its due date, the plan is in default. The store may then cancel the plan and handle the money you have paid as described in section 7.`,
   );
+  if (rules.defaultAction === 'STOP_CHARGING' || rules.defaultAction === 'COLLECTIONS') {
+    late.push(`Once the plan is in default, automatic payments stop. You still owe what is unpaid and can pay it from your PennyVault account.`);
+  }
+  if (rules.defaultAction === 'COLLECTIONS') {
+    late.push(`If the plan is in default, the store may pass your name, contact details, the item and the amount you still owe to a debt collection agency it works with, to recover what is unpaid.`);
+  }
   late.push(`If you are having trouble paying, contact the store as early as you can at ${contact}.`);
   sections.push({ heading: '4. Late or missed payments', paragraphs: late });
 

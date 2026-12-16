@@ -21,10 +21,14 @@ export const WEBHOOK_EVENTS = [
   'payment.succeeded',
   'payment.failed',
   'payment.voided',
+  'payment.refunded',
+  'payment.refund_failed',
   'plan.completed',
   'plan.paid_off',
   'plan.defaulted',
   'plan.cancelled',
+  'plan.sent_to_collections',
+  'plan.written_off',
 ] as const;
 
 export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number];

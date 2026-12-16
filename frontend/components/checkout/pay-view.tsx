@@ -21,7 +21,7 @@ interface PayInfo {
   item: string;
   currency: string;
   tenure: number;
-  status: "ACTIVE" | "OVERDUE" | "DEFAULTED" | "COMPLETED" | "PAID_OFF" | "CANCELLED";
+  status: "ACTIVE" | "OVERDUE" | "DEFAULTED" | "COMPLETED" | "PAID_OFF" | "CANCELLED" | "WRITTEN_OFF";
   paidCount: number;
   remainingKobo: Minor;
   next: { sequence: number; dueDate: string; status: InstallmentStatus; amountKobo: Minor; lateFeeKobo: Minor } | null;
@@ -134,7 +134,7 @@ export default function PayView() {
         icon={done ? "fa-circle-check" : "fa-circle-info"}
         tone={done ? "ok" : undefined}
         title={done ? "Nothing left to pay" : "This plan is closed"}
-        text={done ? `Your plan for ${info.item} is fully paid. Thank you!` : `This plan was cancelled. Questions? Contact ${info.store.name} at ${info.store.contact}.`}
+        text={done ? `Your plan for ${info.item} is fully paid. Thank you!` : `This plan was ${info.status === "WRITTEN_OFF" ? "closed by the store" : "cancelled"}. Questions? Contact ${info.store.name} at ${info.store.contact}.`}
       />
     );
   } else {

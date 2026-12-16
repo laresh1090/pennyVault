@@ -223,6 +223,14 @@ checkoutRouter.get('/sessions/:id/frame', async (req, res) => {
   res.json({ frameAncestors: frameAncestors(s.merchant.allowedDomains, s.pageUrl, s.mode) });
 });
 
+function prefillView(v: unknown): { firstName?: string; lastName?: string; email?: string; phone?: string } | null {
+  if (!v || typeof v !== 'object') return null;
+  const p = v as Record<string, unknown>;
+  const str = (x: unknown) => (typeof x === 'string' && x ? x : undefined);
+  const phone = str(p.phone);
+  return { firstName: str(p.firstName), lastName: str(p.lastName), email: str(p.email), phone: phone ? `+${phone}` : undefined };
+}
+
 /** What the checkout page shows. The session id is the only thing needed (M4 adds the buyer's OTP). */
 checkoutRouter.get('/sessions/:id', async (req, res) => {
   await rateLimit(`checkout-view:${req.ip}`, 120, 60);
@@ -260,6 +268,8 @@ checkoutRouter.get('/sessions/:id', async (req, res) => {
       // that framed the checkout (where the overlay's messages go)
       returnUrl: s.returnUrl ?? s.pageUrl,
       pageUrl: s.pageUrl,
+      // the buyer's details the store's server sent: the form starts filled in, only while it is open
+      prefill: !expired && (s.status === 'OPEN' || s.status === 'VERIFIED') ? prefillView(s.prefill) : null,
     },
     store: {
       name: s.merchant.businessName,

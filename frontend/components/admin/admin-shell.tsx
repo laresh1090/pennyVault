@@ -143,6 +143,8 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
             <NavLink href="/admin/reconciliation" icon="fa-list-check" active={is("/admin/reconciliation")}>Reconciliation</NavLink>
             <div className="d-label">Platform</div>
             <NavLink href="/admin/health" icon="fa-heart-pulse" active={is("/admin/health")}>System health</NavLink>
+            <NavLink href="/admin/webhooks" icon="fa-paper-plane" active={is("/admin/webhooks")}>Webhooks</NavLink>
+            <NavLink href="/admin/settings" icon="fa-sliders" active={is("/admin/settings")}>Settings</NavLink>
             <NavLink href="/admin/flags" icon="fa-flag" active={is("/admin/flags")}>Feature flags</NavLink>
             <NavLink href="/admin/team" icon="fa-user-shield" active={is("/admin/team")}>Admin team</NavLink>
             <NavLink href="/admin/audit" icon="fa-clipboard-list" active={is("/admin/audit")}>Audit log</NavLink>

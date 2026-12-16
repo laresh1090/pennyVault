@@ -9,10 +9,64 @@ import { estimatePaystackFee } from './money';
 
 const BASE_URL = 'https://api.paystack.co';
 
-export function paystackSecret(mode: Mode): string {
-  const key = mode === 'LIVE' ? config.PAYSTACK_SECRET_KEY_LIVE : config.PAYSTACK_SECRET_KEY_TEST;
-  if (!key) throw new AppError(503, 'paystack_not_configured', `Paystack ${mode.toLowerCase()} key is not set on the server.`);
+/*
+ * Paystack accounts. A Paystack account belongs to one country and takes that country's currency
+ * (plus USD once Paystack approves it). PennyVault's main account (PAYSTACK_SECRET_KEY_TEST/LIVE)
+ * takes PAYSTACK_CURRENCIES (default NGN); every other currency needs its own account's keys in
+ * PAYSTACK_ACCOUNTS_TEST/LIVE ("GHS=sk_test_...,KES=sk_test_..."). Every call names its target:
+ * a mode alone means the main account; { mode, currency } picks the account for that currency.
+ * A store's subaccount, its payments and its refunds all live in the account of its currency.
+ */
+
+/** Currencies Paystack can take card payments in (amounts in 1/100 units, like kobo). */
+export const PAYSTACK_CURRENCIES = ['NGN', 'GHS', 'KES', 'ZAR', 'USD'] as const;
+export const isPaystackCurrency = (c: string): boolean => (PAYSTACK_CURRENCIES as readonly string[]).includes(c);
+
+/** Where each Paystack account's banks are (GET /bank?country=...). */
+const BANK_COUNTRY: Record<string, string> = { NGN: 'nigeria', GHS: 'ghana', KES: 'kenya', ZAR: 'south africa', USD: 'nigeria' };
+export const bankCountryFor = (currency: string): string => BANK_COUNTRY[currency] ?? 'nigeria';
+
+export type PaystackTarget = Mode | { mode: Mode; currency: string };
+export const modeOf = (to: PaystackTarget): Mode => (typeof to === 'string' ? to : to.mode);
+const currencyOf = (to: PaystackTarget): string | null => (typeof to === 'string' ? null : to.currency.toUpperCase());
+
+const mainCurrencies = () => config.PAYSTACK_CURRENCIES;
+const extraKeys = (mode: Mode) => (mode === 'LIVE' ? config.PAYSTACK_ACCOUNTS_LIVE : config.PAYSTACK_ACCOUNTS_TEST);
+
+/** Which account a call goes to: 'main' or the currency of an extra account. */
+export function accountOf(to: PaystackTarget): string {
+  const c = currencyOf(to);
+  return !c || mainCurrencies().includes(c) ? 'main' : c;
+}
+
+export function paystackSecret(to: PaystackTarget): string {
+  const mode = modeOf(to);
+  const account = accountOf(to);
+  const key = account === 'main' ? (mode === 'LIVE' ? config.PAYSTACK_SECRET_KEY_LIVE : config.PAYSTACK_SECRET_KEY_TEST) : extraKeys(mode)[account];
+  if (!key) {
+    const what = account === 'main' ? `Paystack ${mode.toLowerCase()} key` : `Paystack ${mode.toLowerCase()} key for ${account}`;
+    throw new AppError(503, 'paystack_not_configured', `${what} is not set on the server.`);
+  }
   return key;
+}
+
+/** Currencies this server can take payments in, for a mode (mock: every Paystack currency). */
+export function availableCurrencies(mode: Mode): string[] {
+  if (config.PAYSTACK_MOCK) return [...PAYSTACK_CURRENCIES];
+  const main = mode === 'LIVE' ? config.PAYSTACK_SECRET_KEY_LIVE : config.PAYSTACK_SECRET_KEY_TEST;
+  const out = new Set<string>(main ? mainCurrencies() : []);
+  for (const c of Object.keys(extraKeys(mode))) out.add(c);
+  return [...out].filter(isPaystackCurrency);
+}
+
+/** Every account to reconcile for a mode: one target per account that has a key. */
+export function paystackAccounts(mode: Mode): { account: string; target: PaystackTarget; currencies: string[] }[] {
+  const out: { account: string; target: PaystackTarget; currencies: string[] }[] = [];
+  const main = mode === 'LIVE' ? config.PAYSTACK_SECRET_KEY_LIVE : config.PAYSTACK_SECRET_KEY_TEST;
+  const extras = Object.keys(extraKeys(mode)).filter((c) => !mainCurrencies().includes(c));
+  if (main || config.PAYSTACK_MOCK) out.push({ account: 'main', target: mode, currencies: config.PAYSTACK_MOCK ? PAYSTACK_CURRENCIES.filter((c) => !extras.includes(c)) : [...mainCurrencies()] });
+  for (const c of extras) out.push({ account: c, target: { mode, currency: c }, currencies: [c] });
+  return out;
 }
 
 interface Envelope<T> {
@@ -22,12 +76,12 @@ interface Envelope<T> {
   meta?: { page?: number; pageCount?: number; total?: number };
 }
 
-async function request<T>(mode: Mode, method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown): Promise<Envelope<T>> {
+async function request<T>(to: PaystackTarget, method: 'GET' | 'POST' | 'PUT', path: string, body?: unknown): Promise<Envelope<T>> {
   let res: Response;
   try {
     res = await fetch(BASE_URL + path, {
       method,
-      headers: { Authorization: `Bearer ${paystackSecret(mode)}`, 'Content-Type': 'application/json' },
+      headers: { Authorization: `Bearer ${paystackSecret(to)}`, 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(30_000),
     });
@@ -197,31 +251,32 @@ const rangeQuery = (r: ListRange, extra: Record<string, string> = {}) =>
 // ---------------------------------------------------------------- real calls
 
 const real = {
-  listBanks: async (mode: Mode) => (await request<PaystackBank[]>(mode, 'GET', '/bank?country=nigeria&perPage=100')).data,
+  listBanks: async (to: PaystackTarget, country = 'nigeria') =>
+    (await request<PaystackBank[]>(to, 'GET', `/bank?country=${encodeURIComponent(country)}&perPage=100`)).data,
 
-  resolveAccount: async (mode: Mode, accountNumber: string, bankCode: string) =>
+  resolveAccount: async (to: PaystackTarget, accountNumber: string, bankCode: string) =>
     (
       await request<{ account_number: string; account_name: string }>(
-        mode,
+        to,
         'GET',
         `/bank/resolve?account_number=${encodeURIComponent(accountNumber)}&bank_code=${encodeURIComponent(bankCode)}`,
       )
     ).data,
 
-  createSubaccount: async (mode: Mode, input: SubaccountInput) =>
-    (await request<{ subaccount_code: string }>(mode, 'POST', '/subaccount', input)).data,
+  createSubaccount: async (to: PaystackTarget, input: SubaccountInput) =>
+    (await request<{ subaccount_code: string }>(to, 'POST', '/subaccount', input)).data,
 
-  updateSubaccount: async (mode: Mode, code: string, input: Partial<SubaccountInput>) =>
-    (await request<{ subaccount_code: string }>(mode, 'PUT', `/subaccount/${encodeURIComponent(code)}`, input)).data,
+  updateSubaccount: async (to: PaystackTarget, code: string, input: Partial<SubaccountInput>) =>
+    (await request<{ subaccount_code: string }>(to, 'PUT', `/subaccount/${encodeURIComponent(code)}`, input)).data,
 
   /**
    * Start a card payment. The store's subaccount receives the money and pays Paystack's fee
    * (bearer: subaccount); PennyVault's cut is the transaction_charge. Card only, so the
    * authorization can be reused for the monthly payments.
    */
-  initialize: async (mode: Mode, input: InitializeInput) =>
+  initialize: async (to: PaystackTarget, input: InitializeInput) =>
     (
-      await request<Initialized>(mode, 'POST', '/transaction/initialize', {
+      await request<Initialized>(to, 'POST', '/transaction/initialize', {
         email: input.email,
         amount: input.amount.toString(),
         currency: input.currency,
@@ -234,16 +289,16 @@ const real = {
     ).data,
 
   /** Ask Paystack what really happened to a payment. Never trust a webhook body on its own. */
-  verify: async (mode: Mode, reference: string) =>
-    (await request<Verified>(mode, 'GET', `/transaction/verify/${encodeURIComponent(reference)}`)).data,
+  verify: async (to: PaystackTarget, reference: string) =>
+    (await request<Verified>(to, 'GET', `/transaction/verify/${encodeURIComponent(reference)}`)).data,
 
   /**
    * Charge a saved card without the buyer (the monthly payment they agreed to). The answer has
    * the same shape as verify; we still confirm through verify before trusting it.
    */
-  chargeAuthorization: async (mode: Mode, input: ChargeAuthorizationInput) =>
+  chargeAuthorization: async (to: PaystackTarget, input: ChargeAuthorizationInput) =>
     (
-      await request<Verified>(mode, 'POST', '/transaction/charge_authorization', {
+      await request<Verified>(to, 'POST', '/transaction/charge_authorization', {
         authorization_code: input.authorization_code,
         email: input.email,
         amount: input.amount.toString(),
@@ -257,9 +312,9 @@ const real = {
     ).data,
 
   /** Give money back to the buyer's card. The store's subaccount funds it (our merchant terms). */
-  refund: async (mode: Mode, input: RefundInput) =>
+  refund: async (to: PaystackTarget, input: RefundInput) =>
     (
-      await request<Refund>(mode, 'POST', '/refund', {
+      await request<Refund>(to, 'POST', '/refund', {
         transaction: input.transaction,
         amount: Number(input.amount),
         merchant_note: input.merchant_note,
@@ -268,14 +323,14 @@ const real = {
     ).data,
 
   /** A page of payments created between from and to (reconciliation reads them in bulk). */
-  listTransactions: async (mode: Mode, r: ListRange): Promise<ListedPage<ListedTransaction>> => {
-    const res = await request<ListedTransaction[]>(mode, 'GET', `/transaction?${rangeQuery(r)}`);
+  listTransactions: async (to: PaystackTarget, r: ListRange): Promise<ListedPage<ListedTransaction>> => {
+    const res = await request<ListedTransaction[]>(to, 'GET', `/transaction?${rangeQuery(r)}`);
     return { rows: res.data, pageCount: res.meta?.pageCount ?? 1 };
   },
 
   /** Payouts to bank accounts between from and to; with a subaccount, only that store's. */
-  listSettlements: async (mode: Mode, r: ListRange & { subaccount?: string }): Promise<ListedPage<Settlement>> => {
-    const res = await request<Settlement[]>(mode, 'GET', `/settlement?${rangeQuery(r, r.subaccount ? { subaccount: r.subaccount } : {})}`);
+  listSettlements: async (to: PaystackTarget, r: ListRange & { subaccount?: string }): Promise<ListedPage<Settlement>> => {
+    const res = await request<Settlement[]>(to, 'GET', `/settlement?${rangeQuery(r, r.subaccount ? { subaccount: r.subaccount } : {})}`);
     return { rows: res.data, pageCount: res.meta?.pageCount ?? 1 };
   },
 };
@@ -286,21 +341,26 @@ const real = {
  * Paystack signs each webhook with HMAC-SHA512 of the raw body, keyed with the secret key of
  * that mode. In mock mode there may be no key, so a fixed local secret signs the fake events.
  */
-export function webhookSecret(mode: Mode): string {
-  const key = mode === 'LIVE' ? config.PAYSTACK_SECRET_KEY_LIVE : config.PAYSTACK_SECRET_KEY_TEST;
-  if (config.PAYSTACK_MOCK) return key || `pv_mock_webhook_${mode.toLowerCase()}`;
-  return paystackSecret(mode);
+export function webhookSecret(to: PaystackTarget): string {
+  if (config.PAYSTACK_MOCK) {
+    try {
+      return paystackSecret(to);
+    } catch {
+      return `pv_mock_webhook_${modeOf(to).toLowerCase()}`;
+    }
+  }
+  return paystackSecret(to);
 }
 
-export function signWebhook(mode: Mode, rawBody: Buffer | string): string {
-  return crypto.createHmac('sha512', webhookSecret(mode)).update(rawBody).digest('hex');
+export function signWebhook(to: PaystackTarget, rawBody: Buffer | string): string {
+  return crypto.createHmac('sha512', webhookSecret(to)).update(rawBody).digest('hex');
 }
 
 /** Is this the signature Paystack would send for this exact body? */
-export function validWebhookSignature(mode: Mode, rawBody: Buffer, signature: string): boolean {
+export function validWebhookSignature(to: PaystackTarget, rawBody: Buffer, signature: string): boolean {
   let expected: string;
   try {
-    expected = signWebhook(mode, rawBody);
+    expected = signWebhook(to, rawBody);
   } catch {
     return false; // no key for this mode: nothing can be valid
   }
@@ -337,8 +397,8 @@ const mock: typeof real = {
     }
     return { account_number: accountNumber, account_name: 'ADEOLA MOTORS LTD (MOCK)' };
   },
-  createSubaccount: async (mode) => {
-    logger.info({ mode }, '🏦 [MOCK] Paystack subaccount created');
+  createSubaccount: async (to) => {
+    logger.info({ mode: modeOf(to), account: accountOf(to) }, '🏦 [MOCK] Paystack subaccount created');
     return { subaccount_code: `ACCT_mock${randomString(10).toLowerCase()}` };
   },
   updateSubaccount: async (_mode, code) => ({ subaccount_code: code }),

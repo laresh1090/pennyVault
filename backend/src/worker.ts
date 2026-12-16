@@ -14,6 +14,7 @@ import { db } from './db';
 import './jobs/handlers';
 import { closeQueues, QUEUES, scheduleRepeatingJobs, startWorkers } from './jobs/queue';
 import { flushMonitoring, initMonitoring } from './lib/monitoring';
+import { startHeartbeat } from './lib/heartbeat';
 
 if (!config.REDIS_URL) {
   logger.error('REDIS_URL is empty: without Redis, jobs run inside the API and no worker is needed.');
@@ -22,12 +23,14 @@ if (!config.REDIS_URL) {
 
 void initMonitoring('worker');
 const workers = startWorkers();
+const stopHeartbeat = startHeartbeat();
 logger.info(`PennyVault worker running (queues: ${QUEUES.join(', ')})`);
 scheduleRepeatingJobs().catch((err) => logger.error({ err }, '[jobs] could not schedule the repeating jobs'));
 
 async function shutdown(signal: string) {
   logger.info(`${signal} received, finishing current jobs`);
   setTimeout(() => process.exit(1), 30_000).unref();
+  stopHeartbeat();
   await Promise.all(workers.map((w) => w.close()));
   await closeQueues();
   await flushMonitoring();

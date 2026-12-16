@@ -7,6 +7,7 @@ import { badges, listPlans, overview, planDetail, PLAN_FILTERS, type PlanFilter 
 import { cancelPlan, releaseItem, remindPlan, saveNotes } from '../../services/plan-actions';
 import { recordOfflinePayment, voidOfflinePayment } from '../../services/offline-payments';
 import { OFFLINE_METHODS } from '../../services/offline-rules';
+import { resumeCharges, sendToCollections, stopCharges, writeOffPlan } from '../../services/plan-defaults';
 import { parseDay } from '../../lib/dates';
 
 /**
@@ -24,6 +25,10 @@ import { parseDay } from '../../lib/dates';
  *   POST /v1/merchant/plans/:id/payments/offline     { sequence, method, paidOn, reference?, note? }
  *        the buyer paid the store directly (cash, transfer, POS): mark that installment paid
  *   POST /v1/merchant/plans/:id/payments/:txnId/void { reason } undo a payment recorded by mistake
+ *   POST /v1/merchant/plans/:id/charges/stop    { note? }   no more automatic charges
+ *   POST /v1/merchant/plans/:id/charges/resume             automatic charges again
+ *   POST /v1/merchant/plans/:id/collections     { note? }   defaulted: send to the collections partner
+ *   POST /v1/merchant/plans/:id/write-off       { reason }  defaulted: close it, the rest is a loss
  */
 export const merchantPlansRouter = Router();
 const r = merchantPlansRouter;
@@ -104,4 +109,33 @@ const voidBody = z.object({ reason: z.string().trim().min(3, 'Say why (at least 
 r.post('/plans/:id/payments/:txnId/void', can('finance'), async (req, res) => {
   const { reason } = voidBody.parse(req.body);
   res.json(await voidOfflinePayment(scope(req), req.params.id, req.params.txnId, reason, actor(req)));
+});
+
+// ---------------------------------------------------------------- defaulted plans (plan-defaults.ts)
+
+const defaultActor = (req: Parameters<typeof merchantCtx>[0]) => ({ type: 'MERCHANT_USER' as const, id: merchantCtx(req).user.id, ip: req.ip });
+const optionalNote = z.object({ note: z.string().trim().max(500).optional() });
+const writeOffBody = z.object({ reason: z.string().trim().min(3, 'Say why (at least 3 characters)').max(300) });
+
+/** No more automatic charges on this plan (any open plan). */
+r.post('/plans/:id/charges/stop', can('plans_cancel'), async (req, res) => {
+  const { note } = optionalNote.parse(req.body ?? {});
+  res.json(await stopCharges(scope(req), req.params.id, defaultActor(req), note || undefined));
+});
+
+/** Automatic charges again, from the next due date. */
+r.post('/plans/:id/charges/resume', can('plans_cancel'), async (req, res) => {
+  res.json(await resumeCharges(scope(req), req.params.id, defaultActor(req)));
+});
+
+/** A defaulted plan: send it to the store's collections partner. */
+r.post('/plans/:id/collections', can('plans_cancel'), async (req, res) => {
+  const { note } = optionalNote.parse(req.body ?? {});
+  res.json(await sendToCollections(scope(req), req.params.id, defaultActor(req), note || undefined));
+});
+
+/** A defaulted plan: close it, writing off what is unpaid. */
+r.post('/plans/:id/write-off', can('plans_cancel'), async (req, res) => {
+  const { reason } = writeOffBody.parse(req.body);
+  res.json(await writeOffPlan(scope(req), req.params.id, defaultActor(req), reason));
 });

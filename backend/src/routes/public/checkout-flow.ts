@@ -4,7 +4,7 @@ import type { CheckoutSession, Merchant, PlanRules, Product } from '@prisma/clie
 import { db, toJson } from '../../db';
 import { config } from '../../config';
 import { AppError, badRequest, conflict, notFound } from '../../lib/errors';
-import { emailSchema, nameSchema, normalizeNgPhone } from '../../lib/validate';
+import { callingCodeFor, emailSchema, nameSchema, normalizePhone } from '../../lib/validate';
 import { newReference, randomToken, safeEqual, sha256 } from '../../lib/crypto';
 import { rateLimit } from '../../lib/ratelimit';
 import { paystack } from '../../lib/paystack';
@@ -97,14 +97,8 @@ async function sendCode(s: FullSession, draft: Draft, ip: string) {
   };
 }
 
-const phoneSchema = z
-  .string()
-  .trim()
-  .transform((v, ctx) => {
-    const n = normalizeNgPhone(v);
-    if (!n) ctx.addIssue({ code: 'custom', message: 'Enter a valid phone number' });
-    return n ?? '';
-  });
+// Checked again after the session is loaded: a local number takes the store country's calling code.
+const phoneSchema = z.string().trim().min(6, 'Enter a valid phone number').max(25, 'Enter a valid phone number');
 
 const startBody = z.object({
   tenure: z.number().int().min(1).max(60),
@@ -131,7 +125,9 @@ checkoutFlowRouter.post('/sessions/:id/start', async (req, res) => {
     throw conflict('agreement_changed', 'The plan terms have just changed. Please review them again.');
   }
 
-  const draft: Draft = { firstName: body.firstName, lastName: body.lastName, email: body.email, phone: body.phone };
+  const phone = normalizePhone(body.phone, callingCodeFor(s.currency));
+  if (!phone) throw badRequest('invalid_input', 'Some fields are missing or invalid.', { phone: ['Enter a valid phone number'] });
+  const draft: Draft = { firstName: body.firstName, lastName: body.lastName, email: body.email, phone };
   await db.checkoutSession.update({
     where: { id: s.id },
     data: {
@@ -233,6 +229,7 @@ checkoutFlowRouter.post('/sessions/:id/pay', async (req, res) => {
     db.transaction.create({
       data: {
         mode: s.mode,
+        currency: s.currency,
         merchantId: s.merchantId,
         customerId: s.customerId,
         checkoutId: s.id,
@@ -251,7 +248,7 @@ checkoutFlowRouter.post('/sessions/:id/pay', async (req, res) => {
   ]);
 
   const back = `${config.CHECKOUT_URL}/checkout/${s.id}`;
-  const started = await paystack.initialize(s.mode, {
+  const started = await paystack.initialize({ mode: s.mode, currency: s.currency }, {
     email: draft.email,
     amount: first.chargeKobo,
     currency: s.currency,

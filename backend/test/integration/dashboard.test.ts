@@ -104,7 +104,7 @@ describe('overview and badges', () => {
     const empty = await get(fresh, '/overview');
     expect(empty.status).toBe(200);
     expect(empty.body).toMatchObject({ collectedKobo: '0', payments: 0, outstandingKobo: '0', dueNext30Kobo: '0', upcoming: [], activity: [], needsReview: 0 });
-    expect(empty.body.plans).toEqual({ active: 0, overdue: 0, defaulted: 0, completed: 0, cancelled: 0 });
+    expect(empty.body.plans).toEqual({ active: 0, overdue: 0, defaulted: 0, completed: 0, cancelled: 0, writtenOff: 0 });
 
     const { planId, reference } = await buy(fresh);
     const plan = await db.plan.findUniqueOrThrow({ where: { id: planId! }, include: { installments: { orderBy: { sequence: 'asc' } } } });
@@ -237,7 +237,7 @@ describe('plan actions', () => {
     const res = await act(a, `/plans/${planId}/cancel`, { refundKobo: refund.toString(), reason: 'Out of stock' });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ status: 'CANCELLED', refundedKobo: refund.toString(), refunds: 1 });
-    expect(spy).toHaveBeenCalledWith('TEST', expect.objectContaining({ transaction: reference, amount: refund }));
+    expect(spy).toHaveBeenCalledWith({ mode: 'TEST', currency: 'NGN' }, expect.objectContaining({ transaction: reference, amount: refund }));
     spy.mockRestore();
 
     const plan = await db.plan.findUniqueOrThrow({ where: { id: planId! }, include: { installments: { orderBy: { sequence: 'asc' } } } });

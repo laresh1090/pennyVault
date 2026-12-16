@@ -17,7 +17,7 @@ import { Empty, Head, Loading, ProductOff, Stat, useLoad } from "./ui";
 
 // ==================================================================== shapes
 
-type PlanStatus = "ACTIVE" | "OVERDUE" | "DEFAULTED" | "COMPLETED" | "PAID_OFF" | "CANCELLED";
+type PlanStatus = "ACTIVE" | "OVERDUE" | "DEFAULTED" | "COMPLETED" | "PAID_OFF" | "CANCELLED" | "WRITTEN_OFF";
 type InstallmentStatus = "UPCOMING" | "DUE" | "FAILED" | "OVERDUE" | "PAID" | "WAIVED" | "CANCELLED";
 type TxnStatus = "PENDING" | "SUCCESS" | "FAILED" | "REFUNDED" | "PARTIALLY_REFUNDED";
 type TxnKind = "FIRST_INSTALLMENT" | "INSTALLMENT" | "PAYOFF" | "CARD_CHECK";
@@ -62,7 +62,7 @@ interface PlanRow {
   createdAt: string;
 }
 
-type PlanFilter = "all" | "active" | "overdue" | "defaulted" | "completed" | "cancelled";
+type PlanFilter = "all" | "active" | "overdue" | "defaulted" | "completed" | "cancelled" | "written_off";
 
 interface PlanList {
   plans: PlanRow[];
@@ -101,6 +101,8 @@ const OFFLINE_METHODS: { id: OfflineMethod; label: string }[] = [
 ];
 const offlineLabel = (m: OfflineMethod | null) => OFFLINE_METHODS.find((x) => x.id === m)?.label ?? "Offline";
 
+type DefaultAction = "KEEP_CHARGING" | "STOP_CHARGING" | "COLLECTIONS" | "WRITE_OFF";
+
 interface PlanDetail {
   plan: {
     id: string;
@@ -124,6 +126,12 @@ interface PlanDetail {
     createdAt: string;
     completedAt: string | null;
     cancelledAt: string | null;
+    chargesStopped: boolean;
+    collectionsAt: string | null;
+    writtenOffAt: string | null;
+    writtenOffKobo: Minor | null;
+    collectionsPartner: boolean;
+    defaultAction: DefaultAction;
   };
   customer: { id: string; name: string; email: string; phone: string | null; verified: boolean };
   card: { brand: string | null; last4: string; expMonth: string; expYear: string; bank: string | null; active: boolean } | null;
@@ -170,6 +178,7 @@ const PLAN_BADGE: Record<PlanStatus, [string, string]> = {
   COMPLETED: ["blue", "Completed"],
   PAID_OFF: ["blue", "Paid off"],
   CANCELLED: ["", "Cancelled"],
+  WRITTEN_OFF: ["", "Written off"],
 };
 
 export function PlanBadge({ status }: { status: PlanStatus }) {
@@ -337,6 +346,7 @@ const FILTERS: { key: PlanFilter; label: string }[] = [
   { key: "defaulted", label: "Defaulted" },
   { key: "completed", label: "Completed" },
   { key: "cancelled", label: "Cancelled" },
+  { key: "written_off", label: "Written off" },
 ];
 
 export function InstallmentsView() {
@@ -402,7 +412,7 @@ export function InstallmentsView() {
                         <div className="d-progress mb-1"><span style={{ width: `${Math.round((p.paidCount / p.tenure) * 100)}%` }}></span></div>
                         <span className="fs-13">{p.paidCount} of {p.tenure} paid</span>
                       </td>
-                      <td>{p.status === "CANCELLED" || p.status === "COMPLETED" || p.status === "PAID_OFF" ? "-" : dateText(p.nextDueDate)}</td>
+                      <td>{p.status === "CANCELLED" || p.status === "COMPLETED" || p.status === "PAID_OFF" || p.status === "WRITTEN_OFF" ? "-" : dateText(p.nextDueDate)}</td>
                       <td><PlanBadge status={p.status} /></td>
                     </tr>
                   ))}
@@ -495,6 +505,7 @@ export function PlanDetailView({ id }: { id: string }) {
   const { data, error, reload } = useLoad<PlanDetail>(`/v1/merchant/plans/${encodeURIComponent(id)}`);
   const [busy, setBusy] = useState<string | null>(null);
   const [cancelOpen, setCancelOpen] = useState(false);
+  const [writeOffOpen, setWriteOffOpen] = useState(false);
   const [offlineOpen, setOfflineOpen] = useState(false);
   const [undoing, setUndoing] = useState<Payment | null>(null);
   const [notes, setNotes] = useState<string | null>(null);
@@ -532,6 +543,16 @@ export function PlanDetailView({ id }: { id: string }) {
     } finally {
       setBusy(null);
     }
+  };
+
+  const stopCharges = async () => {
+    const ok = await confirmAction("Stop automatic charges?", `${customer.name}'s card won't be charged again for this plan. They can still pay from their link, and you can record payments made to you.`, "Stop charges");
+    if (ok) await run("stop", "charges/stop", "Automatic charges stopped");
+  };
+
+  const sendToCollections = async () => {
+    const ok = await confirmAction("Send to your collections partner?", `We email your collections partner ${customer.name}'s details and what is still owed (${money(plan.remainingKobo)}). Automatic charges stop.`, "Send");
+    if (ok) await run("collections", "collections", "Sent to your collections partner");
   };
 
   const release = async () => {
@@ -577,11 +598,50 @@ export function PlanDetailView({ id }: { id: string }) {
               <i className="fa-regular fa-hand-holding-dollar"></i> Record offline payment
             </button>
           )}
+          {open && canCancel && !plan.chargesStopped && plan.autopay && (
+            <button type="button" className="d-btn" disabled={busy !== null} onClick={() => void stopCharges()}>
+              <i className={`fa-regular ${busy === "stop" ? "fa-spinner fa-spin" : "fa-circle-pause"}`}></i> Stop charges
+            </button>
+          )}
+          {open && canCancel && plan.chargesStopped && !plan.collectionsAt && (
+            <button type="button" className="d-btn" disabled={busy !== null} onClick={() => void run("resume", "charges/resume", "Automatic charges are back on")}>
+              <i className={`fa-regular ${busy === "resume" ? "fa-spinner fa-spin" : "fa-circle-play"}`}></i> Resume charges
+            </button>
+          )}
+          {plan.status === "DEFAULTED" && canCancel && !plan.collectionsAt && (
+            <button
+              type="button"
+              className="d-btn"
+              disabled={busy !== null}
+              title={plan.collectionsPartner ? undefined : "Add your collections partner's email in Settings → Installments first"}
+              onClick={() => (plan.collectionsPartner ? void sendToCollections() : void showError("Add your collections partner's email in Settings → Installments first.", "No collections partner"))}
+            >
+              <i className={`fa-regular ${busy === "collections" ? "fa-spinner fa-spin" : "fa-handshake"}`}></i> Send to collections
+            </button>
+          )}
+          {plan.status === "DEFAULTED" && canCancel && (
+            <button type="button" className="d-btn danger" disabled={busy !== null} onClick={() => setWriteOffOpen(true)}>Write off</button>
+          )}
           {open && canCancel && (
             <button type="button" className="d-btn danger" disabled={busy !== null} onClick={() => setCancelOpen(true)}>Cancel plan</button>
           )}
         </div>
       </div>
+
+      {(plan.chargesStopped || plan.collectionsAt || plan.writtenOffAt || plan.status === "DEFAULTED") && (
+        <div className={`d-note ${plan.writtenOffAt ? "" : "warn"} mb-3`}>
+          <i className="fa-regular fa-circle-info"></i>
+          <span>
+            {plan.writtenOffAt
+              ? `Written off ${dateText(plan.writtenOffAt)}: ${money(plan.writtenOffKobo ?? "0")} was not paid. The plan is closed.`
+              : plan.collectionsAt
+                ? `Sent to your collections partner ${dateText(plan.collectionsAt)}. Automatic charges are stopped; payments the buyer still makes are recorded here.`
+                : plan.chargesStopped
+                  ? "Automatic charges are stopped. The buyer can still pay from their link, and you can record payments made to you."
+                  : `This plan defaulted. ${DEFAULT_TEXT[plan.defaultAction]}`}
+          </span>
+        </div>
+      )}
 
       <div className="row g-3">
         <div className="col-lg-4">
@@ -739,6 +799,18 @@ export function PlanDetailView({ id }: { id: string }) {
           }}
         />
       )}
+      {writeOffOpen && (
+        <WriteOffModal
+          planId={plan.id}
+          remaining={money(plan.remainingKobo)}
+          onClose={() => setWriteOffOpen(false)}
+          onDone={() => {
+            setWriteOffOpen(false);
+            reload();
+            refreshBadges();
+          }}
+        />
+      )}
       {cancelOpen && (
         <CancelPlanModal
           open
@@ -752,6 +824,45 @@ export function PlanDetailView({ id }: { id: string }) {
         />
       )}
     </>
+  );
+}
+
+const DEFAULT_TEXT: Record<DefaultAction, string> = {
+  KEEP_CHARGING: "Your settings keep trying the card. You can stop charges, send it to collections or write it off.",
+  STOP_CHARGING: "Your settings stopped automatic charges.",
+  COLLECTIONS: "Your settings send it to your collections partner.",
+  WRITE_OFF: "Your settings write it off.",
+};
+
+function WriteOffModal({ planId, remaining, onClose, onDone }: { planId: string; remaining: string; onClose: () => void; onDone: () => void }) {
+  const { toast } = useDashboard();
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    setBusy(true);
+    try {
+      await api(`/v1/merchant/plans/${planId}/write-off`, { body: { reason: reason.trim() } });
+      toast("Plan written off");
+      onDone();
+    } catch (e) {
+      void showError((e as ApiError).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      open
+      title="Write off this plan"
+      onClose={onClose}
+      footer={<button type="button" className="d-btn danger" disabled={busy || reason.trim().length < 3} onClick={() => void submit()}>{busy ? "Writing off..." : `Write off ${remaining}`}</button>}
+    >
+      <p className="fs-14">The plan closes and {remaining} still unpaid is recorded as a loss. Automatic charges stop and the buyer gets no more reminders. Payments already made stay yours. This can&apos;t be undone.</p>
+      <div className="d-field mb-0">
+        <label htmlFor="wo-reason">Reason (only your team sees it)</label>
+        <textarea id="wo-reason" className="d-input" rows={3} maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} />
+      </div>
+    </Modal>
   );
 }
 

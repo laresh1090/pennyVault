@@ -9,6 +9,7 @@ import Modal from "@/components/ui/modal";
 import { Empty, Head, Loading, Stat, Table, useLoad } from "@/components/dashboard/ui";
 import { useAdmin } from "./admin-shell";
 import { RefundModal } from "./admin-ops";
+import { StoreFlags } from "./admin-platform";
 
 /*
  * Staff console pages. Everything here reads /v1/admin; every change is checked by role on the
@@ -249,6 +250,8 @@ interface MerchantDetail extends MerchantRow {
     graceDays: number;
     lateFeeKobo: string;
     termsText: string | null;
+    defaultAction?: string;
+    collectionsEmail?: string | null;
   } | null;
   users: { id: string; name: string; email: string; role: string; active: boolean; emailVerified: boolean; twoFactor: boolean; lastLoginAt: string | null }[];
   plans: { mode: string; status: string; count: number }[];
@@ -351,6 +354,7 @@ export function MerchantDetailView({ id }: { id: string }) {
                 <dt>Item release</dt><dd>{words(m.rules.releasePolicy)}</dd>
                 <dt>Prices from</dt><dd>{words(m.rules.priceSource)}</dd>
                 <dt>Grace days / late fee</dt><dd>{m.rules.graceDays} days · {money(m.rules.lateFeeKobo, m.currency)}</dd>
+                <dt>When a plan defaults</dt><dd>{words(m.rules.defaultAction ?? "KEEP_CHARGING")}{m.rules.collectionsEmail ? ` · ${m.rules.collectionsEmail}` : ""}</dd>
                 <dt>Extra terms</dt><dd>{m.rules.termsText || "-"}</dd>
               </dl>
             </div>
@@ -380,6 +384,7 @@ export function MerchantDetailView({ id }: { id: string }) {
             </dl>
             <Link className="d-link fs-14 d-inline-block mt-3" href={`/admin/payments?merchantId=${m.id}`}>See payments</Link>
           </div>
+          <StoreFlags merchantId={m.id} />
           <div className="d-card">
             <div className="d-card-head"><h4>Team</h4></div>
             <Table head={["Person", "Role", "2FA", "Last sign-in"]}>
@@ -690,52 +695,6 @@ function RunRows({ run, open, onToggle }: { run: Run; open: boolean; onToggle: (
           </td>
         </tr>
       )}
-    </>
-  );
-}
-
-// ==================================================================== FLAGS
-
-interface Flag {
-  key: string;
-  enabled: boolean;
-  description: string | null;
-  updatedAt: string;
-}
-
-export function FlagsView() {
-  const { can, toast } = useAdmin();
-  const { data, error, reload } = useLoad<Flag[]>("/v1/admin/flags");
-
-  const flip = async (f: Flag) => {
-    const ok = await confirmAction(`${f.enabled ? "Turn off" : "Turn on"} ${f.key}?`, f.description ?? "This changes the platform for every merchant within a minute.", f.enabled ? "Turn off" : "Turn on");
-    if (!ok) return;
-    try {
-      await api(`/v1/admin/flags/${encodeURIComponent(f.key)}`, { method: "PUT", body: { enabled: !f.enabled } });
-      reload();
-      toast(`${f.key} is ${f.enabled ? "off" : "on"}`);
-    } catch (e) {
-      void showError((e as ApiError).message);
-    }
-  };
-
-  if (error) return <ErrorCard message={error} />;
-  if (!data) return <Loading />;
-  return (
-    <>
-      <Head title="Feature flags" text="Switches for the whole platform. Changes reach every server within a minute." />
-      <div className="d-card">
-        <Table head={["Flag", "What it does", "State", ""]}>
-          {data.map((f) => (
-            <tr key={f.key}>
-              <td className="strong">{f.key}</td>
-              <td className="fs-13">{f.description ?? "-"}</td>
-              <td><span className={`d-badge ${f.enabled ? "green" : "red"}`}>{f.enabled ? "On" : "Off"}</span></td>
-              <td>{can("flags") && <button type="button" className="d-btn sm" onClick={() => void flip(f)}>{f.enabled ? "Turn off" : "Turn on"}</button>}</td>
-            </tr>
-          ))}
-        </Table>
-      </div>
     </>
   );
 }

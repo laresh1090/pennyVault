@@ -22,7 +22,7 @@ import { notify } from './notifications';
 import { refundableOf, type Scope } from './merchant-data';
 import { termsOf } from './collections-rules';
 import { loadFullPlan, reminderData, sendRefundFailed } from './plan-emails';
-import { emitPlanEvent } from './merchant-webhooks';
+import { emitPaymentEvent, emitPlanEvent } from './merchant-webhooks';
 
 export interface Actor {
   /** the dashboard user, or the API key's id when type is API_KEY */
@@ -190,7 +190,7 @@ export async function cancelPlan(s: Scope, id: string, input: { refundKobo: bigi
     let failure: unknown = null;
     for (const slice of slices) {
       try {
-        const r = await paystack.refund(s.mode, {
+        const r = await paystack.refund({ mode: s.mode, currency: termsOf(p.terms).currency }, {
           transaction: slice.reference,
           amount: slice.amountKobo,
           merchant_note: `Plan ${p.id} cancelled: ${input.reason}`.slice(0, 200),
@@ -306,7 +306,7 @@ export async function refundPayment(
       throw badRequest('refund_too_large', `You can refund at most ${formatMoney(left, t.merchant.currency)} of this payment.`, { refundableKobo: left.toString() });
     }
 
-    const r = await paystack.refund(t.mode, {
+    const r = await paystack.refund({ mode: t.mode, currency: t.currency }, {
       transaction: t.paystackRef,
       amount: input.amountKobo,
       merchant_note: `PennyVault support: ${input.reason}`.slice(0, 200),
@@ -404,14 +404,20 @@ export async function settleRefund(
     return { amount, failed: true, cardCheck };
   });
   if (!done) return 'ignored';
+  // the store's server hears about refunds once Paystack has finished them (card checks are ours)
+  if (txn.kind !== 'CARD_CHECK') {
+    await emitPaymentEvent(done.failed ? 'payment.refund_failed' : 'payment.refunded', txn, {
+      key: `${txn.id}:${input.refundId}`,
+      extra: { refund: { id: input.refundId, amountKobo: done.amount, status: input.outcome } },
+    });
+  }
   if (!done.failed) return 'updated';
   if (done.cardCheck) {
     logger.error({ reference: txn.paystackRef, refundId: input.refundId }, 'card check refund failed at Paystack');
     return 'updated';
   }
 
-  const plan = txn.planId ? await db.plan.findUnique({ where: { id: txn.planId }, include: { merchant: true } }) : null;
-  const currency = plan?.merchant.currency ?? 'NGN';
+  const currency = txn.currency;
   logger.error({ reference: txn.paystackRef, refundId: input.refundId }, 'refund failed at Paystack');
   await audit({
     actorType: 'SYSTEM',

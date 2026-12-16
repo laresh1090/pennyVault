@@ -49,12 +49,16 @@ interface List {
 const EVENT_TEXT: Record<string, string> = {
   "plan.created": "A buyer paid the first installment and the plan started",
   "payment.succeeded": "Any payment on a plan went through",
-  "payment.failed": "An automatic monthly charge was declined",
+  "payment.failed": "A charge was declined, or the buyer left a payment unfinished",
   "payment.voided": "You undid a payment you recorded by hand",
+  "payment.refunded": "A refund reached the buyer",
+  "payment.refund_failed": "Paystack couldn't complete a refund",
   "plan.completed": "The last payment was made",
   "plan.paid_off": "The buyer paid everything off early",
   "plan.defaulted": "Payments stayed late past your grace days",
   "plan.cancelled": "You cancelled the plan",
+  "plan.sent_to_collections": "A defaulted plan went to your collections partner",
+  "plan.written_off": "A defaulted plan was closed and the rest written off",
 };
 
 const STATUS_BADGE: Record<Delivery["status"], [string, string]> = {

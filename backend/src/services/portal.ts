@@ -222,6 +222,7 @@ export async function startInstallmentPayment(
   await db.transaction.create({
     data: {
       mode: p.mode,
+      currency: t.currency,
       merchantId: p.merchantId,
       customerId: p.customerId,
       planId: p.id,
@@ -233,7 +234,7 @@ export async function startInstallmentPayment(
       meta: toJson({ auto: false, sequence: next.sequence, via: opts.via, ...(opts.saveCard ? { saveCard: true } : {}) }),
     },
   });
-  const started = await paystack.initialize(p.mode, {
+  const started = await paystack.initialize({ mode: p.mode, currency: t.currency }, {
     email: p.customer.email,
     amount: chargeKobo,
     currency: t.currency,
@@ -267,6 +268,7 @@ export async function startPayoff(c: PortalScope, id: string, opts: { embed?: bo
   await db.transaction.create({
     data: {
       mode: p.mode,
+      currency: t.currency,
       merchantId: p.merchantId,
       customerId: p.customerId,
       planId: p.id,
@@ -278,7 +280,7 @@ export async function startPayoff(c: PortalScope, id: string, opts: { embed?: bo
     },
   });
   const back = portalBack(p.id, Boolean(opts.embed));
-  const started = await paystack.initialize(p.mode, {
+  const started = await paystack.initialize({ mode: p.mode, currency: t.currency }, {
     email: p.customer.email,
     amount: q.chargeKobo,
     currency: t.currency,
@@ -311,6 +313,7 @@ export async function startCardCheck(c: PortalScope, id: string, opts: { embed?:
   await db.transaction.create({
     data: {
       mode: p.mode,
+      currency: t.currency,
       merchantId: p.merchantId,
       customerId: p.customerId,
       kind: 'CARD_CHECK',
@@ -320,7 +323,7 @@ export async function startCardCheck(c: PortalScope, id: string, opts: { embed?:
     },
   });
   const back = portalBack(p.id, Boolean(opts.embed));
-  const started = await paystack.initialize(p.mode, {
+  const started = await paystack.initialize({ mode: p.mode, currency: t.currency }, {
     email: p.customer.email,
     amount: CARD_CHECK_KOBO,
     currency: t.currency,

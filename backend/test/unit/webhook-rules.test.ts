@@ -18,8 +18,10 @@ const SECRET = 'whsec_test_secret_123';
 const BODY = '{"id":"evt_1","type":"plan.created"}';
 
 describe('events', () => {
-  it('knows the eight events, nothing else', () => {
-    expect(WEBHOOK_EVENTS).toHaveLength(8);
+  it('knows the twelve events, nothing else', () => {
+    expect(WEBHOOK_EVENTS).toHaveLength(12);
+    expect(isWebhookEvent('payment.refunded')).toBe(true);
+    expect(isWebhookEvent('plan.written_off')).toBe(true);
     expect(isWebhookEvent('plan.paid_off')).toBe(true);
     expect(isWebhookEvent('webhook.test')).toBe(false);
     expect(isWebhookEvent('plan.deleted')).toBe(false);

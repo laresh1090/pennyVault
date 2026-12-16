@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api, ApiError, setDashboardMode, type Merchant, type ProductKey } from "@/lib/api";
 import { confirmAction, showError, showFieldErrors, showInfo, type FieldIssue } from "@/lib/alerts";
-import { countryByCode, currencyByCode } from "@/lib/geo";
+import { accountNumberOk, cleanAccountNumber, countryByCode, currencyByCode, CURRENCIES, tenDigitAccounts } from "@/lib/geo";
+import Modal from "@/components/ui/modal";
 import { OUTLET_KINDS, WEEKDAYS } from "@/components/onboarding/product-setup";
 import { PRODUCT_KEYS, PRODUCT_META, useDashboard } from "./dashboard-context";
 import { AgreementCard, DiscoveryCard, DomainsCard, InstallmentsRulesCard, KeysCard, PriceProtectionCard } from "./installments-settings";
@@ -401,6 +402,7 @@ function BusinessForm() {
   });
   const [invalid, setInvalid] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
+  const [currencyOpen, setCurrencyOpen] = useState(false);
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     setF((x) => ({ ...x, [k]: e.target.value }));
     setInvalid((i) => ({ ...i, [k]: false }));
@@ -481,15 +483,71 @@ function BusinessForm() {
         </div>
         <div className="col-md-6 d-field">
           <label>Currency</label>
-          <div className="d-input pv-select-btn" style={{ backgroundImage: "none" }} aria-readonly="true">
-            <span className="pv-select-code">{m.currency}</span>
-            <span className="pv-select-text">{currencyByCode(m.currency)?.name ?? m.currency}</span>
+          <div className="d-flex gap-2">
+            <div className="d-input pv-select-btn flex-grow-1" style={{ backgroundImage: "none" }} aria-readonly="true">
+              <span className="pv-select-code">{m.currency}</span>
+              <span className="pv-select-text">{currencyByCode(m.currency)?.name ?? m.currency}</span>
+            </div>
+            {!m.liveEnabled && <button type="button" className="d-btn" onClick={() => setCurrencyOpen(true)}>Change</button>}
           </div>
-          <div className="d-hint">Country and currency are fixed once you have customers. Contact us to change them.</div>
+          <div className="d-hint">{m.liveEnabled ? "Fixed once you are live. Contact us to change it." : "You can change it until you go live, while no plans are running."}</div>
         </div>
       </div>
       <button type="submit" className="d-btn primary" disabled={busy}>{busy ? "Saving..." : "Save changes"}</button>
+      {currencyOpen && <CurrencyModal onClose={() => setCurrencyOpen(false)} />}
     </form>
+  );
+}
+
+/** Change the store's currency (allowed before going live, with nothing running in the old one). */
+function CurrencyModal({ onClose }: { onClose: () => void }) {
+  const { me, setMerchant, toast } = useDashboard();
+  const m = me.merchant;
+  const { data, error } = useLoad<{ current: string; installments: string[]; live: string[] }>("/v1/merchant/currencies");
+  const [pick, setPick] = useState(m.currency);
+  const [busy, setBusy] = useState(false);
+  const options = m.onboarding.needsBank ? (data?.installments ?? []) : CURRENCIES.map((c) => c.code);
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      const updated = await api<Merchant>("/v1/merchant/currency", { method: "PUT", body: { currency: pick } });
+      setMerchant(updated);
+      toast(`Currency changed to ${pick}`);
+      onClose();
+    } catch (e) {
+      void showError((e as ApiError).message, "Couldn't change the currency");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      open
+      title="Change your currency"
+      onClose={onClose}
+      footer={<button type="button" className="d-btn primary" disabled={busy || !data || pick === m.currency} onClick={() => void save()}>{busy ? "Changing..." : `Change to ${pick}`}</button>}
+    >
+      {error && <p className="fs-14">{error}</p>}
+      {!data && !error && <Loading />}
+      {data && (
+        <>
+          <div className="d-field">
+            <label htmlFor="cur-pick">Currency your customers pay in</label>
+            <select id="cur-pick" className="d-input" value={pick} onChange={(e) => setPick(e.target.value)}>
+              {!options.includes(m.currency) && <option value={m.currency}>{m.currency} (current)</option>}
+              {options.map((c) => <option key={c} value={c}>{c} · {currencyByCode(c)?.name ?? c}</option>)}
+            </select>
+            {m.onboarding.needsBank && <div className="d-hint">Installments and Affiliates take card payments through Paystack, so only these currencies are available.</div>}
+          </div>
+          <div className="d-note warn mb-0">
+            <i className="fa-regular fa-triangle-exclamation"></i>
+            <span>Prices are not converted. {m.onboarding.needsBank ? "Your payout account is removed (a bank account belongs to one currency), so you add one in the new currency next. " : ""}Products keep the currency their price was entered in until you price them again.</span>
+          </div>
+        </>
+      )}
+    </Modal>
   );
 }
 
@@ -551,6 +609,7 @@ function IntegrationPane() {
 function BankPane() {
   const { me } = useDashboard();
   const { bank, onboarding } = me.merchant;
+  if (onboarding.needsBank && !bank) return <BankForm />;
   return (
     <div className="d-card d-card-body" style={{ maxWidth: 720 }}>
       <div className="d-kv mb-3">
@@ -560,6 +619,85 @@ function BankPane() {
       </div>
       <p className="fs-14 mb-0">To change your settlement account, email <a className="d-link" href="mailto:hello@pennyvault.com">hello@pennyvault.com</a>. We re-verify the new account with Paystack before any money moves to it.</p>
     </div>
+  );
+}
+
+/** Add the payout account (after signing up without one, or after changing currency). */
+function BankForm() {
+  const { me, setMerchant, toast } = useDashboard();
+  const currency = me.merchant.currency;
+  const { data: banks, error } = useLoad<{ name: string; code: string }[]>("/v1/merchant/banks");
+  const [bankCode, setBankCode] = useState("");
+  const [account, setAccount] = useState("");
+  const [found, setFound] = useState<string | null>(null);
+  const [typeName, setTypeName] = useState(false);
+  const [typed, setTyped] = useState("");
+  const [checking, setChecking] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const check = async (code: string, number: string) => {
+    setFound(null);
+    if (!code || !accountNumberOk(currency, number)) return;
+    setChecking(true);
+    try {
+      const r = await api<{ accountName: string | null; typeName?: boolean }>("/v1/merchant/bank/resolve", { body: { bankCode: code, accountNumber: number } });
+      setFound(r.accountName);
+      setTypeName(Boolean(r.typeName));
+    } catch (e) {
+      void showFieldErrors([{ field: "bk-account", label: "Account number", message: (e as ApiError).message }]);
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const issues: FieldIssue[] = [];
+    if (!bankCode) issues.push({ field: "bk-bank", label: "Bank", message: "Select the bank you want payouts sent to." });
+    if (!accountNumberOk(currency, account)) issues.push({ field: "bk-account", label: "Account number", message: tenDigitAccounts(currency) ? "Enter your 10-digit account number." : "Enter your account number (6 to 20 letters or digits)." });
+    if (typeName && typed.trim().length < 2) issues.push({ field: "bk-name", label: "Account name", message: "Enter the account name exactly as your bank shows it." });
+    if (issues.length) return void showFieldErrors(issues);
+    setBusy(true);
+    try {
+      const bankName = banks?.find((b) => b.code === bankCode)?.name;
+      const m = await api<Merchant>("/v1/merchant/bank", { body: { bankCode, accountNumber: account, bankName, ...(typeName ? { accountName: typed.trim() } : {}) } });
+      setMerchant(m);
+      toast("Payout account saved");
+    } catch (err) {
+      void showError((err as ApiError).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form className="d-card d-card-body" style={{ maxWidth: 720 }} noValidate onSubmit={save}>
+      <h4 className="mb-1">Add your payout account</h4>
+      <p className="fs-14">Customer payments in {currency} settle to this account through your Paystack subaccount.</p>
+      {error && <p className="fs-14">{error}</p>}
+      <div className="row g-3">
+        <div className="col-md-6 d-field" data-field="bk-bank">
+          <label htmlFor="bk-bank">Bank</label>
+          <select id="bk-bank" className="d-input" value={bankCode} onChange={(e) => { setBankCode(e.target.value); void check(e.target.value, account); }}>
+            <option value="">{banks ? "Select your bank" : "Loading banks..."}</option>
+            {banks?.map((b) => <option key={b.code} value={b.code}>{b.name}</option>)}
+          </select>
+        </div>
+        <div className="col-md-6 d-field" data-field="bk-account">
+          <label htmlFor="bk-account">Account number</label>
+          <input id="bk-account" className="d-input" inputMode={tenDigitAccounts(currency) ? "numeric" : "text"} maxLength={tenDigitAccounts(currency) ? 10 : 20} placeholder={tenDigitAccounts(currency) ? "10 digits" : "Account number"} value={account} onChange={(e) => { const v = cleanAccountNumber(currency, e.target.value); setAccount(v); void check(bankCode, v); }} />
+          {checking ? <div className="d-hint"><i className="fa-regular fa-spinner fa-spin me-1"></i>Checking account...</div> : found ? <div className="d-hint id-color"><i className="fa-regular fa-circle-check me-1"></i>{found}</div> : null}
+        </div>
+        {typeName && (
+          <div className="col-12 d-field" data-field="bk-name">
+            <label htmlFor="bk-name">Account name</label>
+            <input id="bk-name" className="d-input" maxLength={120} value={typed} onChange={(e) => setTyped(e.target.value)} />
+            <div className="d-hint">Paystack can&apos;t look up account names for this bank. Type it exactly as your bank shows it.</div>
+          </div>
+        )}
+      </div>
+      <button type="submit" className="d-btn primary" disabled={busy}>{busy ? "Saving..." : "Save payout account"}</button>
+    </form>
   );
 }
 

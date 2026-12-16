@@ -8,7 +8,7 @@ import { widgetSnippet } from "@/lib/snippet";
 import CopyCode from "@/components/ui/copy-code";
 import PasswordInput, { PasswordMatch } from "@/components/ui/password-input";
 import PickerModal, { type PickerItem } from "@/components/ui/picker-modal";
-import { COUNTRIES, CURRENCIES, countryByCode, currencyByCode } from "@/lib/geo";
+import { accountNumberOk, cleanAccountNumber, COUNTRIES, CURRENCIES, countryByCode, currencyByCode, isPaystackCurrency, PAYSTACK_CURRENCIES, tenDigitAccounts } from "@/lib/geo";
 import { showFieldErrors, type FieldIssue } from "@/lib/alerts";
 import { currencySymbol } from "@/lib/money";
 import FormAlert from "./form-alert";
@@ -73,6 +73,7 @@ const INDUSTRIES: { v: string; icon: string }[] = [
 
 const COUNTRY_ITEMS: PickerItem[] = COUNTRIES.map((c) => ({ value: c.code, label: c.name, prefix: c.code, meta: c.currency, keywords: `+${c.dial}` }));
 const CURRENCY_ITEMS: PickerItem[] = CURRENCIES.map((c) => ({ value: c.code, label: c.name, meta: c.code }));
+const PAYSTACK_CURRENCY_ITEMS = CURRENCY_ITEMS.filter((c) => isPaystackCurrency(c.value));
 
 /** What to say about each field when it's wrong. Keys match the data-field / name of the input. */
 const ISSUES: Record<string, { label: string; message: string }> = {
@@ -88,7 +89,8 @@ const ISSUES: Record<string, { label: string; message: string }> = {
   currency: { label: "Currency", message: "Choose the currency your customers pay in." },
   phone: { label: "Phone number", message: "Check your phone number." },
   bank: { label: "Bank", message: "Select the bank you want payouts sent to." },
-  account: { label: "Account number", message: "Enter your 10-digit account number." },
+  account: { label: "Account number", message: "Enter your account number." },
+  accountName: { label: "Account name", message: "Enter the account name exactly as your bank shows it." },
   rc: { label: "Business registration number", message: "Enter your RC or BN number from CAC." },
   tenures: { label: "Plan lengths", message: "Choose at least one plan length." },
   markup: { label: "Price increase", message: "Each price increase must be between 0% and 50%." },
@@ -160,6 +162,9 @@ export default function OnboardingWizard() {
   const [account, setAccount] = useState("");
   const [rc, setRc] = useState("");
   const [accountName, setAccountName] = useState<string | null>(null);
+  // banks where Paystack can't look up the name (e.g. Kenya, South Africa): the merchant types it
+  const [typeName, setTypeName] = useState(false);
+  const [typedName, setTypedName] = useState("");
   const [resolving, setResolving] = useState(false);
   // country / currency lists
   const [picker, setPicker] = useState<null | "country" | "currency">(null);
@@ -172,6 +177,7 @@ export default function OnboardingWizard() {
   const [publicKey, setPublicKey] = useState<string | null>(null);
 
   const needsBank = products.some((p) => p !== "harjota");
+  const payCurrency = merchant?.currency ?? form.currency;
   const steps = useMemo<StepKey[]>(
     () => ["products", "business", ...(needsBank ? (["payout"] as const) : []), ...sortProducts(products), "install"],
     [needsBank, products],
@@ -212,13 +218,17 @@ export default function OnboardingWizard() {
     const id = ++lookupId.current;
     setAccountName(null);
     setFieldErrors((f) => ({ ...f, account: "" }));
-    if (!merchant || !code || number.length !== 10) {
+    if (!merchant || !code || !accountNumberOk(merchant.currency, number)) {
       setResolving(false);
       return;
     }
     setResolving(true);
-    api<{ accountName: string }>("/v1/merchant/bank/resolve", { body: { bankCode: code, accountNumber: number } })
-      .then((r) => id === lookupId.current && setAccountName(r.accountName))
+    api<{ accountName: string | null; typeName?: boolean }>("/v1/merchant/bank/resolve", { body: { bankCode: code, accountNumber: number } })
+      .then((r) => {
+        if (id !== lookupId.current) return;
+        setAccountName(r.accountName);
+        setTypeName(Boolean(r.typeName));
+      })
       .catch((e: ApiError) => id === lookupId.current && setFieldErrors((f) => ({ ...f, account: e.message })))
       .finally(() => id === lookupId.current && setResolving(false));
   };
@@ -296,9 +306,9 @@ export default function OnboardingWizard() {
         industry: !form.industry,
         industryOther: form.industry === "Other" && form.industryOther.trim().length < 2,
         country: !countryByCode(form.country),
-        currency: !currencyByCode(form.currency),
+        currency: !currencyByCode(form.currency) || (needsBank && !isPaystackCurrency(form.currency)),
       };
-    if (s === "payout") bad = { bank: !bankCode, account: account.length !== 10, rc: rc.trim().length < 2 };
+    if (s === "payout") bad = { bank: !bankCode, account: !accountNumberOk(payCurrency, account), accountName: typeName && typedName.trim().length < 2, rc: rc.trim().length < 2 };
     if (s === "installments") bad = validateInstallments(inst);
     if (s === "affiliates") bad = validateAffiliates(aff);
     if (s === "harjota") bad = validateHarjota(harj);
@@ -344,7 +354,7 @@ export default function OnboardingWizard() {
   const savePayout = async () => {
     await api("/v1/merchant/profile", { method: "PUT", body: { rcNumber: rc.trim() } });
     const bankName = banks.find((b) => b.code === bankCode)?.name;
-    const m = await api<Merchant>("/v1/merchant/bank", { body: { bankCode, accountNumber: account, bankName } });
+    const m = await api<Merchant>("/v1/merchant/bank", { body: { bankCode, accountNumber: account, bankName, ...(typeName ? { accountName: typedName.trim() } : {}) } });
     setMerchant(m);
     return m;
   };
@@ -592,7 +602,12 @@ export default function OnboardingWizard() {
                     <span className="pv-select-code">{form.currency}</span>
                     <span className="pv-select-text">{currencyByCode(form.currency)?.name ?? "Choose a currency"}</span>
                   </button>
-                  {errorFor("currency") ?? <div className="d-hint">Set from your country. Change it if you sell in another currency.</div>}
+                  {errorFor("currency") ??
+                    (needsBank && !isPaystackCurrency(form.currency) ? (
+                      <div className="d-hint text-danger">Installments and Affiliates work in {PAYSTACK_CURRENCIES.join(", ")}. Choose one of these.</div>
+                    ) : (
+                      <div className="d-hint">{needsBank ? `Installments and Affiliates work in ${PAYSTACK_CURRENCIES.join(", ")}.` : "Set from your country. Change it if you sell in another currency."}</div>
+                    ))}
                 </div>
               </div>
               <PickerModal
@@ -608,7 +623,7 @@ export default function OnboardingWizard() {
                 open={picker === "currency"}
                 title="Choose your currency"
                 searchPlaceholder="Search currencies or codes"
-                items={CURRENCY_ITEMS}
+                items={needsBank ? PAYSTACK_CURRENCY_ITEMS : CURRENCY_ITEMS}
                 value={form.currency}
                 onPick={(v) => {
                   setForm((f) => ({ ...f, currency: v }));
@@ -653,15 +668,15 @@ export default function OnboardingWizard() {
                     id="o-account"
                     name="account"
                     className={`d-input${invalid.account ? " is-invalid" : ""}`}
-                    placeholder="10 digits"
-                    inputMode="numeric"
-                    maxLength={10}
+                    placeholder={tenDigitAccounts(payCurrency) ? "10 digits" : "Account number"}
+                    inputMode={tenDigitAccounts(payCurrency) ? "numeric" : "text"}
+                    maxLength={tenDigitAccounts(payCurrency) ? 10 : 20}
                     value={account}
                     onChange={(e) => {
-                      const digits = e.target.value.replace(/\D/g, "");
-                      setAccount(digits);
+                      const v = cleanAccountNumber(payCurrency, e.target.value);
+                      setAccount(v);
                       clearField("account");
-                      lookupAccount(bankCode, digits);
+                      lookupAccount(bankCode, v);
                     }}
                     required
                   />
@@ -672,6 +687,23 @@ export default function OnboardingWizard() {
                       <div className="d-hint id-color"><i className="fa-regular fa-circle-check me-1"></i>{accountName}</div>
                     ) : null)}
                 </div>
+                {typeName && (
+                  <div className="col-12 d-field" data-field="accountName">
+                    <label htmlFor="o-account-name">Account name</label>
+                    <input
+                      id="o-account-name"
+                      name="accountName"
+                      className={`d-input${invalid.accountName ? " is-invalid" : ""}`}
+                      maxLength={120}
+                      value={typedName}
+                      onChange={(e) => {
+                        setTypedName(e.target.value);
+                        clearField("accountName");
+                      }}
+                    />
+                    {errorFor("accountName") ?? <div className="d-hint">Paystack can&apos;t look up account names for this bank. Type it exactly as your bank shows it.</div>}
+                  </div>
+                )}
                 <div className="col-12 d-field" data-field="rc">
                   <label htmlFor="o-rc">Business registration number</label>
                   <input

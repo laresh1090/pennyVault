@@ -13,11 +13,14 @@
 
 import type { Installment, Merchant, Customer, PaymentAuthorization, Plan, ReleasePolicy } from '@prisma/client';
 import { db } from '../db';
+import { logger } from '../logger';
 import { config } from '../config';
 import { daysBetween, formatDay, today } from '../lib/dates';
 import { formatLongDate, formatMoney } from '../lib/format';
 import { portalLink } from '../lib/paylink';
 import { notify } from './notifications';
+import { flag } from '../lib/flags';
+import { hasSms, type Template } from './templates';
 import { chargeFor, termsOf, type PlanTerms } from './collections-rules';
 import { isInstallmentUnpaid } from './plan-state';
 
@@ -53,7 +56,7 @@ export function cardLabel(a: { cardType: string | null; last4: string } | null):
 }
 
 /** The card that WILL be charged automatically, or "" if this plan isn't on autopay. */
-export const autopayCard = (p: FullPlan) => (p.autopay && p.authorization && !p.authorization.revokedAt ? cardLabel(p.authorization) : '');
+export const autopayCard = (p: FullPlan) => (p.autopay && !p.chargesStopped && p.authorization && !p.authorization.revokedAt ? cardLabel(p.authorization) : '');
 
 /** What the card still has to pay on this plan (charges + late fees of unpaid installments). */
 export function remainingCharge(p: FullPlan, t: PlanTerms): bigint {
@@ -67,6 +70,20 @@ const fullName = (c: Customer) => `${c.firstName} ${c.lastName}`.trim();
 const common = (p: FullPlan) => ({ mode: p.mode, channel: 'EMAIL' as const, planId: p.id });
 /** The buyer's sign-in link to the portal, opening this plan. */
 const buyerLink = (p: Pick<FullPlan, 'id' | 'customerId'>) => portalLink(p.customerId, p.id);
+
+/**
+ * The same message as a text, when: the template has an SMS version, SMS is on for this store
+ * (flag sms_enabled), the buyer gave a phone number and kept SMS reminders on. Never throws.
+ */
+async function smsCopy(p: FullPlan, template: Template, data: Record<string, string>, dedupeKey: string): Promise<void> {
+  try {
+    if (!hasSms(template) || !p.customer.phone || !p.customer.remindSms) return;
+    if (!(await flag('sms_enabled', undefined, p.merchantId))) return;
+    await notify({ mode: p.mode, channel: 'SMS', planId: p.id, to: p.customer.phone, template, data, dedupeKey: `${dedupeKey}-sms` });
+  } catch (err) {
+    logger.error({ err, planId: p.id, template }, 'SMS could not be queued');
+  }
+}
 
 /** Data for customer_payment_reminder, shared with the store's "Send reminder" button. */
 export function reminderData(p: FullPlan, inst: Installment, t: PlanTerms, on: Date = today()): Record<string, string> {
@@ -96,45 +113,39 @@ export async function sendReminder(p: FullPlan, inst: Installment, kind: string,
   const t = termsOf(p.terms);
   const dedupeKey = `remind-${inst.id}-${kind}`;
   if (kind.startsWith('overdue-')) {
-    const d = reminderData(p, inst, t, on);
-    await notify({
-      ...common(p),
-      to: p.customer.email,
-      template: 'customer_payment_overdue',
-      dedupeKey,
-      data: {
-        ...d,
-        days: `${daysBetween(inst.dueDate, on)} day${daysBetween(inst.dueDate, on) === 1 ? '' : 's'}`,
-        lateFee: inst.lateFeeKobo > 0n ? formatMoney(inst.lateFeeKobo, t.currency) : '',
-      },
-    });
+    const data = {
+      ...reminderData(p, inst, t, on),
+      days: `${daysBetween(inst.dueDate, on)} day${daysBetween(inst.dueDate, on) === 1 ? '' : 's'}`,
+      lateFee: inst.lateFeeKobo > 0n ? formatMoney(inst.lateFeeKobo, t.currency) : '',
+    };
+    if (p.customer.remindEmail) await notify({ ...common(p), to: p.customer.email, template: 'customer_payment_overdue', dedupeKey, data });
+    await smsCopy(p, 'customer_payment_overdue', data, dedupeKey);
     return;
   }
-  await notify({ ...common(p), to: p.customer.email, template: 'customer_payment_reminder', dedupeKey, data: reminderData(p, inst, t, on) });
+  const data = reminderData(p, inst, t, on);
+  if (p.customer.remindEmail) await notify({ ...common(p), to: p.customer.email, template: 'customer_payment_reminder', dedupeKey, data });
+  await smsCopy(p, 'customer_payment_reminder', data, dedupeKey);
 }
 
 /** After an automatic charge failed. */
 export async function sendChargeFailed(p: FullPlan, inst: Installment, txn: { id: string; amountKobo: bigint; failureReason: string | null }, retryAt: Date | null): Promise<void> {
   const t = termsOf(p.terms);
-  await notify({
-    ...common(p),
-    to: p.customer.email,
-    template: 'customer_charge_failed',
-    dedupeKey: `charge-failed-${txn.id}`,
-    data: {
-      name: p.customer.firstName,
-      store: p.merchant.businessName,
-      item: p.itemName,
-      amount: formatMoney(txn.amountKobo, t.currency),
-      sequence: String(inst.sequence),
-      tenure: String(p.tenure),
-      card: cardLabel(p.authorization) || 'card',
-      reason: (txn.failureReason || 'the bank declined it').replace(/\.$/, ''),
-      retry: retryAt ? formatLongDate(formatDay(retryAt)) : '',
-      contact: contactOf(p),
-      link: buyerLink(p),
-    },
-  });
+  const data = {
+    name: p.customer.firstName,
+    store: p.merchant.businessName,
+    item: p.itemName,
+    amount: formatMoney(txn.amountKobo, t.currency),
+    sequence: String(inst.sequence),
+    tenure: String(p.tenure),
+    card: cardLabel(p.authorization) || 'card',
+    reason: (txn.failureReason || 'the bank declined it').replace(/\.$/, ''),
+    retry: retryAt ? formatLongDate(formatDay(retryAt)) : '',
+    contact: contactOf(p),
+    link: buyerLink(p),
+  };
+  const dedupeKey = `charge-failed-${txn.id}`;
+  await notify({ ...common(p), to: p.customer.email, template: 'customer_charge_failed', dedupeKey, data });
+  await smsCopy(p, 'customer_charge_failed', data, dedupeKey);
 }
 
 /** Receipt for a monthly payment (the first payment's receipt is sent by payments.ts). */
@@ -244,7 +255,8 @@ export async function sendMerchantOverdue(p: FullPlan, inst: Installment): Promi
 }
 
 /** The plan went past the grace days. */
-export async function sendMerchantDefaulted(p: FullPlan, daysLate: number): Promise<void> {
+/** action: what the store's default setting did to the plan (plan-defaults.ts applyDefaultAction). */
+export async function sendMerchantDefaulted(p: FullPlan, daysLate: number, action = ''): Promise<void> {
   const t = termsOf(p.terms);
   const owed = p.installments.filter((i) => i.status === 'OVERDUE').reduce((n, i) => n + chargeFor(t.quote, i.sequence, i.lateFeeKobo).chargeKobo, 0n);
   await notify({
@@ -261,6 +273,7 @@ export async function sendMerchantDefaulted(p: FullPlan, daysLate: number): Prom
       days: String(daysLate),
       grace: String(t.graceDays),
       owed: formatMoney(owed, t.currency),
+      action,
       test: testFlag(p),
       link: planLink(p),
     },

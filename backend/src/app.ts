@@ -42,7 +42,7 @@ export function buildApp() {
     pinoHttp({
       logger,
       genReqId: (req) => (req.headers['x-request-id'] as string) || randomUUID(),
-      autoLogging: { ignore: (req) => req.url === '/health' },
+      autoLogging: { ignore: (req) => req.url === '/health' || req.url === '/health/worker' },
     }),
   );
 

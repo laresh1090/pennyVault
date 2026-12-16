@@ -16,6 +16,7 @@ import { rulesForItem } from './plan-options';
 import { discoverProduct, normalizePageUrl, readVariants, type DiscoverFail } from './discovery';
 import { pickVariant } from './product-extract';
 import { onAllowedSite } from '../lib/safe-fetch';
+import { availableCurrencies } from '../lib/paystack';
 
 export interface WidgetKey {
   key: ApiKey;
@@ -50,6 +51,7 @@ export type Unavailable =
   | 'no_plans'
   | 'busy'
   | 'currency_mismatch'
+  | 'currency_not_supported'
   | 'page_not_allowed';
 
 /**
@@ -76,6 +78,7 @@ const MESSAGES: Record<Unavailable, string> = {
   no_plans: 'No installment plan fits this price.',
   busy: 'Checking this item. Please try again in a moment.',
   currency_mismatch: "This item's currency doesn't match the store's.",
+  currency_not_supported: "Installments aren't available in this store's currency yet.",
   page_not_allowed: "This website isn't on the store's list of allowed websites.",
 };
 
@@ -125,10 +128,14 @@ export function storeUnavailable(w: Store): Unavailable | null {
   if (m.status === 'SUSPENDED') return 'not_enabled';
   if (w.mode === 'LIVE' && !m.liveEnabled) return 'live_not_approved';
   if (w.rules.priceSource === 'SERVER_SESSION') return 'server_sessions_only';
+  // Paystack must take the store's currency, and this server needs an account for it (lib/paystack.ts)
+  if (!availableCurrencies(w.mode).includes(m.currency)) return 'currency_not_supported';
   return null;
 }
 
 function priceQuotes(w: Store, item: ResolvedItem, product: Product | null): Resolution {
+  // an item priced in another currency (e.g. the store changed currency) is never re-read as this one
+  if (item.currency !== w.merchant.currency) return no('currency_mismatch');
   const rules = rulesForItem(w.rules, product?.planOptions ?? null);
   try {
     const quotes = quoteAll({ rules, fees: { pvFeeBps: w.merchant.pvFeeBps, pvFeeCapKobo: w.merchant.pvFeeCapKobo }, currency: w.merchant.currency }, item.priceKobo);

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { api, ApiError, type Agreement, type ApiKeyView, type Discovery, type Merchant, type PlanRules, type PriceSource } from "@/lib/api";
+import { api, ApiError, type Agreement, type ApiKeyView, type DefaultAction, type Discovery, type Merchant, type PlanRules, type PriceSource } from "@/lib/api";
 import { confirmAction, showError, showFieldErrors, type FieldIssue } from "@/lib/alerts";
 import { currencySymbol, fromMinor, groupDigits, toMinor } from "@/lib/money";
 import { widgetSnippet } from "@/lib/snippet";
@@ -47,7 +47,16 @@ interface Advanced {
   graceDays: string;
   lateFee: string;
   terms: string;
+  defaultAction: DefaultAction;
+  collectionsEmail: string;
 }
+
+const DEFAULT_ACTIONS: { id: DefaultAction; label: string; text: string; icon: string }[] = [
+  { id: "KEEP_CHARGING", label: "Keep charging", text: "The plan stays open and the saved card is tried on each due date. Reminders continue.", icon: "fa-rotate" },
+  { id: "STOP_CHARGING", label: "Stop charges", text: "No more automatic charges. The buyer can still pay from their link, and you can record payments made to you.", icon: "fa-circle-pause" },
+  { id: "COLLECTIONS", label: "Send to collections", text: "Charges stop and we email your collections partner the buyer's details and what is owed.", icon: "fa-handshake" },
+  { id: "WRITE_OFF", label: "Write it off", text: "The plan closes and what is unpaid is recorded as a loss. No more charges or reminders.", icon: "fa-ban" },
+];
 
 const advancedFrom = (r: PlanRules): Advanced => ({
   minPrice: r.minPriceKobo === "0" ? "" : groupDigits(fromMinor(r.minPriceKobo)),
@@ -56,6 +65,8 @@ const advancedFrom = (r: PlanRules): Advanced => ({
   graceDays: String(r.graceDays),
   lateFee: r.lateFeeKobo === "0" ? "" : groupDigits(fromMinor(r.lateFeeKobo)),
   terms: r.termsText ?? "",
+  defaultAction: r.defaultAction ?? "KEEP_CHARGING",
+  collectionsEmail: r.collectionsEmail ?? "",
 });
 
 export function InstallmentsRulesCard() {
@@ -82,7 +93,7 @@ export function InstallmentsRulesCard() {
   }
 
   const setA = (k: keyof Advanced, v: string) => {
-    setAdv({ ...adv, [k]: v });
+    setAdv((x) => (x ? { ...x, [k]: v } : x));
     setInvalid((i) => ({ ...i, [k]: false }));
   };
 
@@ -100,6 +111,7 @@ export function InstallmentsRulesCard() {
       payoffPct: !isPct(adv.payoffPct, 50),
       graceDays: !/^\d{1,2}$/.test(adv.graceDays.trim()) || grace > 90,
       lateFee: lateFeeKobo === null,
+      collectionsEmail: (adv.defaultAction === "COLLECTIONS" || adv.collectionsEmail.trim() !== "") && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adv.collectionsEmail.trim()),
     };
     if (rules.priceSource === "PAGE_PRICE_WITH_LIMITS" && maxPriceKobo === null) bad.maxPrice = true;
     setInvalid(bad);
@@ -120,6 +132,7 @@ export function InstallmentsRulesCard() {
     if (bad.payoffPct) issues.push({ field: "r-payoff", label: "Early payoff discount", message: "Enter a percentage between 0 and 50." });
     if (bad.graceDays) issues.push({ field: "r-grace", label: "Grace period", message: "Enter a number of days from 0 to 90." });
     if (bad.lateFee) issues.push({ field: "r-late", label: "Late fee", message: "Enter an amount like 2,000, or leave it empty." });
+    if (bad.collectionsEmail) issues.push({ field: "r-collections", label: "Collections partner", message: adv.collectionsEmail.trim() ? "Enter a valid email address." : "Needed to send defaulted plans to collections." });
     if (issues.length) return void showFieldErrors(issues);
 
     setBusy(true);
@@ -134,6 +147,8 @@ export function InstallmentsRulesCard() {
           graceDays: grace,
           lateFeeKobo,
           termsText: adv.terms,
+          defaultAction: adv.defaultAction,
+          collectionsEmail: adv.collectionsEmail.trim() || null,
         },
       });
       setRules(res.settings);
@@ -142,7 +157,7 @@ export function InstallmentsRulesCard() {
     } catch (err) {
       const e = err as ApiError;
       const fe = Object.entries(e.fieldErrors);
-      if (fe.length) void showFieldErrors(fe.map(([k, v]) => ({ field: k === "maxPriceKobo" ? "r-max" : k, label: k, message: v })));
+      if (fe.length) void showFieldErrors(fe.map(([k, v]) => ({ field: k === "maxPriceKobo" ? "r-max" : k === "collectionsEmail" ? "r-collections" : k, label: k === "collectionsEmail" ? "Collections partner" : k, message: v })));
       else void showError(e.message);
     } finally {
       setBusy(false);
@@ -201,6 +216,25 @@ export function InstallmentsRulesCard() {
           <textarea id="r-terms" className="d-input" rows={3} maxLength={5000} placeholder="e.g. Items are delivered within 3 days of the last payment. Cancellations are refunded minus a 5% fee." value={adv.terms} onChange={(e) => setA("terms", e.target.value)} />
           <div className="d-hint">Added to the buyer agreement as its own section. Buyers must accept it before paying.</div>
         </div>
+      </div>
+
+      <h5 className="d-subhead">When a plan defaults</h5>
+      <p className="fs-14">A plan defaults when a payment stays unpaid past the grace period. You get an email either way, and you can still change what happens on each plan&apos;s page.</p>
+      <div className="d-radio-cards mb-3" role="radiogroup" aria-label="When a plan defaults">
+        {DEFAULT_ACTIONS.map((a) => (
+          <button key={a.id} type="button" role="radio" aria-checked={adv.defaultAction === a.id} className={adv.defaultAction === a.id ? "active" : undefined} onClick={() => setAdv((x) => (x ? { ...x, defaultAction: a.id } : x))}>
+            <i className={`fa-regular ${a.icon}`}></i>
+            <span>
+              <b>{a.label}</b>
+              <small>{a.text}</small>
+            </span>
+          </button>
+        ))}
+      </div>
+      <div className="d-field mb-0" data-field="r-collections">
+        <label htmlFor="r-collections">Collections partner&apos;s email <span className="d-optional">{adv.defaultAction === "COLLECTIONS" ? "required" : "optional"}</span></label>
+        <input id="r-collections" type="email" className={`d-input${invalid.collectionsEmail ? " is-invalid" : ""}`} placeholder="recoveries@agency.com" value={adv.collectionsEmail} onChange={(e) => setA("collectionsEmail", e.target.value)} />
+        <div className="d-hint">The debt recovery company you work with. They get the buyer&apos;s name, contacts and what is owed. In test mode the email comes to you instead.</div>
       </div>
 
       <div className="d-form-actions">

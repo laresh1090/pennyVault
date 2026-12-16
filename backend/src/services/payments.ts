@@ -119,13 +119,15 @@ export async function confirmPayment(mode: Mode, reference: string): Promise<Con
   if (txn.status === 'SUCCESS' || txn.status === 'REFUNDED' || txn.status === 'PARTIALLY_REFUNDED') return { outcome: 'already', planId: txn.planId };
   if (txn.needsReview) return { outcome: 'review', reason: txn.reviewNote ?? 'Waiting for review', planId: txn.planId };
 
-  const v = await paystack.verify(mode, reference);
+  const v = await paystack.verify({ mode, currency: txn.currency }, reference);
   if (v.status !== 'success') {
     if (v.status === 'failed' && txn.status === 'PENDING') {
       const reason = v.gateway_response || 'The payment was declined';
       const marked = await db.transaction.updateMany({ where: { id: txn.id, status: 'PENDING' }, data: { status: 'FAILED', failureReason: reason, raw: toJson(withoutSecrets(v)) } });
       // An automatic monthly charge failed: schedule the retry and tell the buyer (once).
       if (marked.count && txn.kind === 'INSTALLMENT' && isAutoCharge(txn)) await installmentChargeFailed(txn.id);
+      // A buyer's own payment (first payment, pay early, pay off) was declined: tell the store's server.
+      else if (marked.count && txn.kind !== 'CARD_CHECK') await emitPaymentEvent('payment.failed', txn, { extra: { reason } });
       return { outcome: 'failed', reason };
     }
     return { outcome: 'pending' };
@@ -594,7 +596,7 @@ async function completeCardCheck(txn: Transaction, v: Verified): Promise<Confirm
 
   // Give the money back straight away. If Paystack refuses, someone refunds it by hand.
   try {
-    const r = await paystack.refund(txn.mode, { transaction: txn.paystackRef, amount, merchant_note: 'Card check for a new card (PennyVault)', customer_note: 'Card check refunded' });
+    const r = await paystack.refund({ mode: txn.mode, currency: txn.currency }, { transaction: txn.paystackRef, amount, merchant_note: 'Card check for a new card (PennyVault)', customer_note: 'Card check refunded' });
     await db.$transaction(async (tx) => {
       await lock(tx, 'Transaction', txn.id);
       const fresh = await tx.transaction.findUniqueOrThrow({ where: { id: txn.id } });

@@ -15,6 +15,7 @@
  *   ACTIVE / OVERDUE / DEFAULTED -> COMPLETED   the last installment was paid
  *   ACTIVE / OVERDUE / DEFAULTED -> PAID_OFF    the customer paid the whole balance early
  *   anything except COMPLETED / PAID_OFF / CANCELLED -> CANCELLED   the merchant cancelled
+ *   DEFAULTED -> WRITTEN_OFF  the store stopped collecting; what is unpaid is a loss (closed)
  *
  * Installment:
  *   UPCOMING -> DUE        its due date arrived
@@ -22,12 +23,12 @@
  *   DUE / FAILED -> OVERDUE  the due date passed unpaid
  *   UPCOMING / DUE / FAILED / OVERDUE -> PAID       paid (early, on time, on retry or late)
  *   UPCOMING / DUE / FAILED / OVERDUE -> WAIVED     forgiven (early payoff discount, merchant)
- *   UPCOMING / DUE / FAILED / OVERDUE -> CANCELLED  the plan was cancelled
+ *   UPCOMING / DUE / FAILED / OVERDUE -> CANCELLED  the plan was cancelled or written off
  *   FAILED + CHARGE_FAILED, OVERDUE + CHARGE_FAILED: stay where they are (another failed retry)
  */
 
-export type PlanStatus = 'ACTIVE' | 'OVERDUE' | 'COMPLETED' | 'PAID_OFF' | 'DEFAULTED' | 'CANCELLED';
-export type PlanEvent = 'INSTALLMENT_OVERDUE' | 'OVERDUE_CLEARED' | 'GRACE_EXPIRED' | 'ALL_PAID' | 'PAID_OFF' | 'CANCELLED';
+export type PlanStatus = 'ACTIVE' | 'OVERDUE' | 'COMPLETED' | 'PAID_OFF' | 'DEFAULTED' | 'CANCELLED' | 'WRITTEN_OFF';
+export type PlanEvent = 'INSTALLMENT_OVERDUE' | 'OVERDUE_CLEARED' | 'GRACE_EXPIRED' | 'ALL_PAID' | 'PAID_OFF' | 'CANCELLED' | 'WRITE_OFF';
 
 export type InstallmentStatus = 'UPCOMING' | 'DUE' | 'FAILED' | 'OVERDUE' | 'PAID' | 'WAIVED' | 'CANCELLED';
 export type InstallmentEvent = 'BECAME_DUE' | 'CHARGE_FAILED' | 'PAST_DUE' | 'PAID' | 'WAIVED' | 'CANCELLED';
@@ -49,6 +50,7 @@ const PLAN: Record<PlanEvent, Partial<Record<PlanStatus, PlanStatus>>> = {
   ALL_PAID: { ACTIVE: 'COMPLETED', OVERDUE: 'COMPLETED', DEFAULTED: 'COMPLETED' },
   PAID_OFF: { ACTIVE: 'PAID_OFF', OVERDUE: 'PAID_OFF', DEFAULTED: 'PAID_OFF' },
   CANCELLED: { ACTIVE: 'CANCELLED', OVERDUE: 'CANCELLED', DEFAULTED: 'CANCELLED' },
+  WRITE_OFF: { DEFAULTED: 'WRITTEN_OFF' },
 };
 
 const INSTALLMENT: Record<InstallmentEvent, Partial<Record<InstallmentStatus, InstallmentStatus>>> = {

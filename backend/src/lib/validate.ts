@@ -11,14 +11,39 @@ export type ProductKey = (typeof PRODUCTS)[number];
 /** Every country we accept, its default currency, and the currencies a merchant can choose (lib/geo.ts). */
 export { COUNTRY_CURRENCY, CURRENCIES } from './geo';
 
-/** Turn Nigerian numbers into 2348012345678 format, or null if not valid. */
-export function normalizeNgPhone(input: string): string | null {
-  const digits = input.replace(/\D/g, '');
-  if (/^0\d{10}$/.test(digits)) return '234' + digits.slice(1);
-  if (/^234\d{10}$/.test(digits)) return digits;
-  if (/^[789]\d{9}$/.test(digits)) return '234' + digits;
+/** Country calling code for a store's currency (buyers type local numbers like 0801...). */
+const CALLING_CODE: Record<string, string> = { NGN: '234', USD: '234', GHS: '233', KES: '254', ZAR: '27' };
+export const callingCodeFor = (currency: string): string => CALLING_CODE[currency.toUpperCase()] ?? '234';
+
+/** Digits after the leading 0 of a local number, per calling code. */
+const LOCAL_DIGITS: Record<string, number> = { '234': 10, '233': 9, '254': 9, '27': 9 };
+
+/**
+ * A phone number in international form without "+" (2348012345678), or null if not valid.
+ * Local numbers (0801..., 024...) take the store country's calling code; numbers written with
+ * "+" or "00" are accepted from anywhere.
+ */
+export function normalizePhone(input: string, callingCode = '234'): string | null {
+  const raw = input.trim();
+  const digits = raw.replace(/\D/g, '');
+  if (callingCode === '234') {
+    if (/^0\d{10}$/.test(digits)) return '234' + digits.slice(1);
+    if (/^234\d{10}$/.test(digits)) return digits;
+    if (/^[789]\d{9}$/.test(digits)) return '234' + digits;
+  }
+  if (raw.startsWith('+') || raw.startsWith('00')) {
+    const d = raw.startsWith('00') ? digits.slice(2) : digits;
+    return /^[1-9]\d{7,14}$/.test(d) ? d : null;
+  }
+  const len = LOCAL_DIGITS[callingCode];
+  if (!len) return null;
+  if (digits.length === len + 1 && digits.startsWith('0')) return callingCode + digits.slice(1);
+  if (digits.length === callingCode.length + len && digits.startsWith(callingCode)) return digits;
   return null;
 }
+
+/** Turn Nigerian numbers into 2348012345678 format, or null if not valid. */
+export const normalizeNgPhone = (input: string): string | null => normalizePhone(input, '234');
 
 /**
  * Money from a request, in minor units (kobo, cents). Accepts a whole-number string ("35000000",

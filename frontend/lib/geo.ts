@@ -418,3 +418,15 @@ export const CURRENCIES: Currency[] = [
 export const countryByCode = (code: string) => COUNTRIES.find((c) => c.code === code);
 export const currencyByCode = (code: string) => CURRENCIES.find((c) => c.code === code);
 
+
+/**
+ * Currencies Paystack takes. Installments and Affiliates move money through Paystack, so a store
+ * using them sells in one of these (the API checks which ones this server has an account for).
+ */
+export const PAYSTACK_CURRENCIES = ["NGN", "GHS", "KES", "ZAR", "USD"] as const;
+export const isPaystackCurrency = (c: string) => (PAYSTACK_CURRENCIES as readonly string[]).includes(c);
+
+/** Bank account numbers: 10 digits in Nigeria (NGN and USD accounts); elsewhere 6 to 20 letters or digits. */
+export const tenDigitAccounts = (currency: string) => currency === "NGN" || currency === "USD";
+export const accountNumberOk = (currency: string, v: string) => (tenDigitAccounts(currency) ? /^\d{10}$/ : /^[0-9A-Za-z]{6,20}$/).test(v);
+export const cleanAccountNumber = (currency: string, v: string) => (tenDigitAccounts(currency) ? v.replace(/\D/g, "").slice(0, 10) : v.replace(/[^0-9A-Za-z]/g, "").slice(0, 20));

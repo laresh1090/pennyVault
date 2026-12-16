@@ -43,6 +43,8 @@ interface CheckoutData {
     returnUrl: string | null;
     /** the store page that opened the checkout (the overlay's messages go there) */
     pageUrl: string | null;
+    /** the buyer's details the store's server already has: the form starts filled in */
+    prefill: { firstName?: string; lastName?: string; email?: string; phone?: string } | null;
   };
   store: { name: string; logoUrl: string | null; releasePolicy: ReleasePolicy; contact: string };
   terms: {
@@ -229,6 +231,9 @@ export default function CheckoutView() {
     void (async () => {
       const res = await load();
       if (!res) return;
+      // details from the store's server, unless the buyer already typed some in this tab
+      const pre = res.session.prefill;
+      if (pre && !readSaved(id).details) setDetails((d) => ({ firstName: d.firstName || pre.firstName || "", lastName: d.lastName || pre.lastName || "", email: d.email || pre.email || "", phone: d.phone || pre.phone || "" }));
       if (res.session.status === "COMPLETED") setPhase("done");
       else if (search.get("reference") || search.get("trxref")) {
         writeSaved(id, { reference: search.get("reference") ?? search.get("trxref") ?? undefined });

@@ -7,6 +7,16 @@ const bool = z
   .optional()
   .transform((v) => v === 'true');
 
+/** "GHS=sk_test_x, KES=sk_test_y" → { GHS: 'sk_test_x', KES: 'sk_test_y' } */
+function accountKeys(v: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const pair of v.split(',')) {
+    const [c, key] = pair.split('=').map((s) => s?.trim() ?? '');
+    if (/^[A-Za-z]{3}$/.test(c) && key) out[c.toUpperCase()] = key;
+  }
+  return out;
+}
+
 const schema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -28,6 +38,21 @@ const schema = z
     PAYSTACK_MOCK: bool,
     PAYSTACK_SECRET_KEY_TEST: optional,
     PAYSTACK_SECRET_KEY_LIVE: optional,
+    // Currencies the main Paystack account takes (a Nigerian account: NGN, and USD once Paystack approves it).
+    PAYSTACK_CURRENCIES: z
+      .string()
+      .optional()
+      .default('NGN')
+      .transform((v) => [...new Set(v.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean))]),
+    // Paystack accounts in other countries, one per currency: "GHS=sk_test_...,KES=sk_test_..."
+    PAYSTACK_ACCOUNTS_TEST: z.string().optional().default('').transform(accountKeys),
+    PAYSTACK_ACCOUNTS_LIVE: z.string().optional().default('').transform(accountKeys),
+
+    // SMS to buyers (Termii, termii.com). Empty key = texts are logged, not sent.
+    TERMII_API_KEY: optional,
+    TERMII_SENDER_ID: z.string().default('PennyVault'),
+    TERMII_BASE_URL: z.string().url().default('https://api.ng.termii.com'),
+    TERMII_CHANNEL: z.enum(['generic', 'dnd']).default('generic'),
 
     ENCRYPTION_KEY: z.string().refine((v) => Buffer.from(v, 'base64').length === 32, {
       message: 'ENCRYPTION_KEY must be 32 random bytes encoded as base64 (see README.md)',
@@ -54,7 +79,7 @@ const schema = z
     // Development only: let merchant webhooks go to http://localhost (a test server). Never in production.
     WEBHOOKS_ALLOW_PRIVATE: bool,
 
-    DEFAULT_PV_FEE_BPS: z.coerce.number().int().min(0).max(1000).default(150),
+    DEFAULT_PV_FEE_BPS: z.coerce.number().int().min(0).max(1000).default(500),
 
     SEED_ADMIN_EMAIL: optional,
     SEED_ADMIN_PASSWORD: optional,
@@ -66,6 +91,11 @@ const schema = z
         path: ['PAYSTACK_SECRET_KEY_TEST'],
         message: 'Must be a Paystack TEST secret key (sk_test_...), or set PAYSTACK_MOCK=true while developing',
       });
+    }
+    for (const [mode, keys] of [['test', c.PAYSTACK_ACCOUNTS_TEST], ['live', c.PAYSTACK_ACCOUNTS_LIVE]] as const) {
+      for (const [currency, key] of Object.entries(keys)) {
+        if (!key.startsWith(`sk_${mode}_`)) ctx.addIssue({ code: 'custom', path: [`PAYSTACK_ACCOUNTS_${mode.toUpperCase()}`], message: `${currency}: must be a Paystack ${mode} secret key (sk_${mode}_...)` });
+      }
     }
     if (c.NODE_ENV === 'production') {
       if (c.PAYSTACK_MOCK) ctx.addIssue({ code: 'custom', path: ['PAYSTACK_MOCK'], message: 'Not allowed in production' });

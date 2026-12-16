@@ -1,9 +1,10 @@
 import type { Channel, Mode } from '@prisma/client';
 import { db, isUniqueError } from '../db';
 import { sendEmail } from '../lib/email';
+import { sendSms } from '../lib/sms';
 import { logger } from '../logger';
 import { enqueue } from '../jobs/queue';
-import { render, type Template, type TemplateData } from './templates';
+import { render, renderSms, type Template, type TemplateData } from './templates';
 
 export interface NotifyInput {
   mode: Mode;
@@ -38,10 +39,16 @@ export async function notify(n: NotifyInput): Promise<void> {
 export async function sendNotification(notificationId: string): Promise<void> {
   const n = await db.notification.findUnique({ where: { id: notificationId } });
   if (!n || n.status === 'sent') return;
-  const message = render(n.template as Template, n.data as TemplateData);
   try {
-    if (n.channel !== 'EMAIL') throw new Error('Only email is wired up so far');
-    const providerId = await sendEmail(n.to, message.subject, message.html, message.text);
+    let providerId: string | null;
+    if (n.channel === 'SMS') {
+      const text = renderSms(n.template as Template, n.data as TemplateData);
+      if (!text) throw new Error(`${n.template} has no SMS text`);
+      providerId = await sendSms(n.to, text);
+    } else {
+      const message = render(n.template as Template, n.data as TemplateData);
+      providerId = await sendEmail(n.to, message.subject, message.html, message.text);
+    }
     await db.notification.update({ where: { id: n.id }, data: { status: 'sent', providerId, sentAt: new Date(), error: null } });
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);

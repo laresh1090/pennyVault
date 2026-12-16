@@ -23,8 +23,8 @@ export async function upsertSubaccount(merchant: Merchant, mode: Mode): Promise<
   };
   const existing = subaccountFor(merchant, mode);
   const result = existing
-    ? await paystack.updateSubaccount(mode, existing, input)
-    : await paystack.createSubaccount(mode, input);
+    ? await paystack.updateSubaccount({ mode, currency: merchant.currency }, existing, input)
+    : await paystack.createSubaccount({ mode, currency: merchant.currency }, input);
   const code = result.subaccount_code ?? existing;
   if (!code) throw badRequest('subaccount_failed', 'Paystack did not return a subaccount code.');
 

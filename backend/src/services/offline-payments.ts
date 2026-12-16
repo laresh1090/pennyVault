@@ -13,7 +13,8 @@ import { db, toJson, type Tx } from '../db';
 import { logger } from '../logger';
 import { audit } from '../lib/audit';
 import { randomString } from '../lib/crypto';
-import { badRequest, conflict, notFound } from '../lib/errors';
+import { badRequest, conflict, forbidden, notFound } from '../lib/errors';
+import { flag } from '../lib/flags';
 import { formatDay, today } from '../lib/dates';
 import { formatMoney } from '../lib/format';
 import { chargeFor, termsOf } from './collections-rules';
@@ -44,9 +45,13 @@ export interface OfflineInput {
 }
 
 interface Actor {
+  /** the dashboard user, or the API key's id when type is API_KEY (the store's server) */
   userId: string;
   ip?: string;
+  type?: 'MERCHANT_USER' | 'API_KEY';
 }
+
+const actorType = (a: Actor) => a.type ?? 'MERCHANT_USER';
 
 const lockPlan = (tx: Tx, id: string) => tx.$queryRaw`SELECT id FROM "Plan" WHERE id = ${id} FOR UPDATE`;
 
@@ -60,6 +65,7 @@ const nextDue = (installments: { status: string; dueDate: Date }[]) =>
 export async function recordOfflinePayment(s: Scope, planId: string, input: OfflineInput, actor: Actor) {
   const plan = await db.plan.findFirst({ where: { id: planId, merchantId: s.merchantId, mode: s.mode }, include: { installments: true } });
   if (!plan) throw notFound('Plan');
+  if (!(await flag('offline_payments', true, s.merchantId))) throw forbidden('Recording offline payments is turned off for this business. Contact PennyVault support.');
   if (!isPlanOpen(plan.status)) throw conflict('plan_closed', 'This plan is finished or cancelled, so there is nothing to record.');
   const inst = plan.installments.find((i) => i.sequence === input.sequence);
   if (!inst) throw badRequest('bad_sequence', `This plan has no payment ${input.sequence}.`);
@@ -91,6 +97,7 @@ export async function recordOfflinePayment(s: Scope, planId: string, input: Offl
     const txn = await tx.transaction.create({
       data: {
         mode: p.mode,
+        currency: t.currency,
         merchantId: p.merchantId,
         customerId: p.customerId,
         planId: p.id,
@@ -103,9 +110,12 @@ export async function recordOfflinePayment(s: Scope, planId: string, input: Offl
         pvFeeKobo,
         merchantNetKobo: chargeKobo - pvFeeKobo,
         manual: true,
-        recordedById: actor.userId,
+        recordedById: actorType(actor) === 'MERCHANT_USER' ? actor.userId : null,
         paidAt,
-        meta: toJson({ offline: { method: input.method, paidOn: formatDay(input.paidOn), reference: input.reference ?? null, note: input.note ?? null } }),
+        meta: toJson({
+          offline: { method: input.method, paidOn: formatDay(input.paidOn), reference: input.reference ?? null, note: input.note ?? null },
+          recordedVia: actorType(actor) === 'API_KEY' ? { api: true, keyId: actor.userId } : { api: false },
+        }),
       },
     });
     await tx.ledgerEntry.createMany({ data: offlineLedger(chargeKobo, pvFeeKobo).map((l) => ({ mode: p.mode, transactionId: txn.id, ...l })) });
@@ -126,7 +136,7 @@ export async function recordOfflinePayment(s: Scope, planId: string, input: Offl
 
   logger.info({ planId: plan.id, reference, method: input.method }, '✅ offline payment recorded');
   await audit({
-    actorType: 'MERCHANT_USER',
+    actorType: actorType(actor),
     actorId: actor.userId,
     merchantId: s.merchantId,
     action: 'payment.recorded_offline',
@@ -136,7 +146,7 @@ export async function recordOfflinePayment(s: Scope, planId: string, input: Offl
     ip: actor.ip,
   });
   if (result.status === 'COMPLETED') {
-    await audit({ actorType: 'MERCHANT_USER', actorId: actor.userId, merchantId: s.merchantId, action: 'plan.completed', targetType: 'plan', targetId: plan.id, before: { status: result.before }, after: { status: result.status, reference } });
+    await audit({ actorType: actorType(actor), actorId: actor.userId, merchantId: s.merchantId, action: 'plan.completed', targetType: 'plan', targetId: plan.id, before: { status: result.before }, after: { status: result.status, reference } });
   }
   try {
     const full = await loadFullPlan(plan.id);
@@ -193,7 +203,7 @@ export async function voidOfflinePayment(s: Scope, planId: string, txnId: string
   });
 
   await audit({
-    actorType: 'MERCHANT_USER',
+    actorType: actorType(actor),
     actorId: actor.userId,
     merchantId: s.merchantId,
     action: 'payment.offline_voided',

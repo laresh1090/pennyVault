@@ -20,14 +20,15 @@ import { audit } from '../../lib/audit';
 import { conflict, notFound, badRequest } from '../../lib/errors';
 import { formatDay, parseDay, today, addDays } from '../../lib/dates';
 import { minorUnits, modeParam } from '../../lib/validate';
-import { paystack, type Settlement } from '../../lib/paystack';
+import { paystack, paystackAccounts, type PaystackTarget, type Settlement } from '../../lib/paystack';
 import { adminCan, adminCtx } from '../../middleware/admin';
 import { enqueue, failedJobs, queueCounts, queueEnabled, removeFailedJob, retryFailedJob } from '../../jobs/queue';
-import { render, type Template, type TemplateData } from '../../services/templates';
+import { render, renderSms, type Template, type TemplateData } from '../../services/templates';
 import { refundPayment } from '../../services/plan-actions';
 import { byDay, MAX_RANGE_DAYS, settlementRows, settlementTotals } from '../../services/admin-rules';
 import { feeCollectedLedger, offlineMethodOf } from '../../services/offline-rules';
 import { PAID_STATUSES } from '../../services/merchant-data';
+import { lastHeartbeat, WORKER_STALE_MS } from '../../lib/heartbeat';
 
 export const adminOpsRouter = Router();
 const r = adminOpsRouter;
@@ -48,8 +49,12 @@ r.get('/health', adminCan('read'), async (_req, res) => {
     db.webhookDelivery.groupBy({ by: ['status'], where: { createdAt: { gte: week } }, _count: { _all: true } }),
   ]);
   const tally = (rows: { status: string; _count: { _all: number } }[]) => Object.fromEntries(rows.map((x) => [x.status, x._count._all]));
+  const beat = queueEnabled() ? await lastHeartbeat().catch(() => null) : null;
+  const beatAge = beat ? Date.now() - new Date(beat.at).getTime() : null;
   res.json({
     queue: queueEnabled() ? 'redis' : 'inline',
+    // the background worker's last heartbeat (lib/heartbeat.ts); null without Redis (jobs run in the API)
+    worker: queueEnabled() ? { ok: beatAge !== null && beatAge < WORKER_STALE_MS, lastSeen: beat?.at ?? null, host: beat?.host ?? null } : null,
     queues: counts,
     failedJobs: jobs,
     paystackEvents: events.map((e) => ({ id: e.id, mode: e.mode.toLowerCase(), event: e.event, error: e.error, receivedAt: e.receivedAt })),
@@ -121,14 +126,20 @@ r.get('/emails/:id', adminCan('read'), async (req, res) => {
   let subject = '';
   let text = '';
   try {
-    const m = render(n.template as Template, n.data as TemplateData);
-    subject = m.subject;
-    // sign-in links in buyer emails stay out of the console
-    text = m.text.replace(/https?:\/\/\S*(token|code)=\S+/gi, '[link hidden]');
+    if (n.channel === 'SMS') {
+      subject = 'Text message (SMS)';
+      text = renderSms(n.template as Template, n.data as TemplateData) ?? '';
+    } else {
+      const m = render(n.template as Template, n.data as TemplateData);
+      subject = m.subject;
+      text = m.text;
+    }
+    // sign-in and pay links in buyer messages stay out of the console: anyone holding one could use it
+    text = text.replace(/https?:\/\/\S*(token|code)=\S+/gi, '[link hidden]').replace(/https?:\/\/\S*\/(?:m|pay)\/[A-Za-z0-9.]+\S*/g, '[link hidden]');
   } catch {
     text = 'This email can no longer be shown (its template changed).';
   }
-  res.json({ id: n.id, mode: n.mode.toLowerCase(), template: n.template, to: n.to, status: n.status, error: n.error, providerId: n.providerId, sentAt: n.sentAt, createdAt: n.createdAt, subject, text });
+  res.json({ id: n.id, mode: n.mode.toLowerCase(), channel: n.channel, template: n.template, to: n.to, status: n.status, error: n.error, providerId: n.providerId, sentAt: n.sentAt, createdAt: n.createdAt, subject, text });
 });
 
 /** A failed email, or one stuck in the queue for over 10 minutes, can be sent again. A sent email never is. */
@@ -185,18 +196,26 @@ function range(q: z.infer<typeof rangeQuery>) {
 const paidIn = (mode: Mode, start: Date, end: Date): Prisma.TransactionWhereInput => ({ mode, status: { in: PAID_STATUSES }, paidAt: { gte: start, lt: end } });
 
 /** Every Paystack payout between start and end (pages of 100, at most 20 pages). */
-async function payouts(mode: Mode, start: Date, end: Date, subaccount?: string): Promise<{ rows: Settlement[]; error: string | null }> {
+/**
+ * Payouts Paystack made between start and end. With a store (subaccount + its currency), only
+ * that store's, from the Paystack account of its currency; without, every account's.
+ */
+async function payouts(mode: Mode, start: Date, end: Date, store?: { subaccount: string; currency: string }): Promise<{ rows: Settlement[]; error: string | null }> {
   const rows: Settlement[] = [];
-  try {
-    for (let p = 1; p <= 20; p++) {
-      const res = await paystack.listSettlements(mode, { from: start, to: end, page: p, perPage: 100, subaccount });
-      rows.push(...res.rows);
-      if (p >= res.pageCount || !res.rows.length) break;
+  const targets: PaystackTarget[] = store ? [{ mode, currency: store.currency }] : paystackAccounts(mode).map((a) => a.target);
+  const errors: string[] = [];
+  for (const target of targets) {
+    try {
+      for (let p = 1; p <= 20; p++) {
+        const res = await paystack.listSettlements(target, { from: start, to: end, page: p, perPage: 100, subaccount: store?.subaccount });
+        rows.push(...res.rows);
+        if (p >= res.pageCount || !res.rows.length) break;
+      }
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : 'Paystack could not be reached');
     }
-    return { rows, error: null };
-  } catch (err) {
-    return { rows, error: err instanceof Error ? err.message : 'Paystack could not be reached' };
   }
+  return { rows, error: errors.length ? errors.join('; ') : null };
 }
 
 const payoutView = (s: Settlement, names: Map<string, { id: string; name: string }>) => {
@@ -252,13 +271,20 @@ r.get('/settlements', adminCan('read'), async (req, res) => {
   const byId = new Map(merchants.map((m) => [m.id, m]));
   const bySub = new Map(merchants.flatMap((m) => (m[field] ? [[m[field]!, { id: m.id, name: m.businessName }] as const] : [])));
   const owedBy = new Map(owed.map((o) => [o.merchantId, { kobo: o._sum.pvFeeKobo ?? 0n, payments: o._count._all }]));
+  const currencyOf = (merchantId: string) => byId.get(merchantId)?.currency ?? 'NGN';
+  const currenciesOf = (xs: { merchantId: string }[]) => [...new Set(xs.map((x) => currencyOf(x.merchantId)))].sort();
   for (const id of owedBy.keys()) if (!rows.some((x) => x.merchantId === id)) rows.push({ merchantId: id, card: { count: 0, amountKobo: 0n, paystackFeeKobo: 0n, pvFeeKobo: 0n, merchantNetKobo: 0n, refundedKobo: 0n }, offline: { count: 0, amountKobo: 0n, pvFeeKobo: 0n } });
   res.json({
     mode: q.mode.toLowerCase(),
     from,
     to,
     merchants: rows.map((x) => ({ ...x, merchant: byId.get(x.merchantId)?.businessName ?? x.merchantId, currency: byId.get(x.merchantId)?.currency ?? 'NGN', feesOwed: owedBy.get(x.merchantId) ?? { kobo: 0n, payments: 0 } })),
-    totals: { ...settlementTotals(rows), feesOwedKobo: owed.reduce((n, o) => n + (o._sum.pvFeeKobo ?? 0n), 0n) },
+    // amounts in different currencies are never added together: one total per currency
+    totals: currenciesOf(rows).map((c) => ({
+      currency: c,
+      ...settlementTotals(rows.filter((x) => currencyOf(x.merchantId) === c)),
+      feesOwedKobo: owed.filter((o) => currencyOf(o.merchantId) === c).reduce((n, o) => n + (o._sum.pvFeeKobo ?? 0n), 0n),
+    })),
     payouts: paid.rows.map((s) => payoutView(s, bySub)),
     payoutsError: paid.error,
   });
@@ -281,7 +307,7 @@ r.get('/settlements/:merchantId', adminCan('read'), async (req, res) => {
       take: 500,
       include: { plan: { select: { itemName: true } }, installment: { select: { sequence: true } }, customer: { select: { firstName: true, lastName: true } } },
     }),
-    sub ? payouts(q.mode, start, end, sub) : Promise.resolve({ rows: [] as Settlement[], error: null }),
+    sub ? payouts(q.mode, start, end, { subaccount: sub, currency: m.currency }) : Promise.resolve({ rows: [] as Settlement[], error: null }),
   ]);
   const names = new Map(sub ? [[sub, { id: m.id, name: m.businessName }]] : []);
   res.json({

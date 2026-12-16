@@ -9,9 +9,9 @@
  *   GET  /transactions   POST /transactions/:id/resolve
  *   GET  /reconciliation   POST /reconciliation/run
  *   GET  /audit
- *   GET  /flags   PUT /flags/:key
  *
  * People (staff, merchant teams, buyers): people.ts. Health, emails, refunds, settlements: ops.ts.
+ * Fee, feature switches (global and per store), webhook failures: platform.ts.
  */
 
 import { Router } from 'express';
@@ -26,7 +26,6 @@ import { randomString } from '../../lib/crypto';
 import { totpValid } from '../../lib/totp';
 import { AppError, conflict, notFound, unauthorized } from '../../lib/errors';
 import { audit } from '../../lib/audit';
-import { clearFlagCache } from '../../lib/flags';
 import { emailSchema, minorUnits, modeParam } from '../../lib/validate';
 import { adminCan, adminCtx, adminPermissions, requireAdmin } from '../../middleware/admin';
 import { merchantChecklist } from '../../services/views';
@@ -35,6 +34,7 @@ import { reconcile } from '../../services/reconciliation';
 import { missingForReview } from '../../services/review-rules';
 import { adminPeopleRouter, adminSetupRouter } from './people';
 import { adminOpsRouter } from './ops';
+import { adminPlatformRouter } from './platform';
 
 export const adminRouter = Router();
 
@@ -79,6 +79,7 @@ adminRouter.use(adminSetupRouter);
 adminRouter.use(requireAdmin);
 adminRouter.use(adminPeopleRouter);
 adminRouter.use(adminOpsRouter);
+adminRouter.use(adminPlatformRouter);
 
 const adminView = (a: { id: string; email: string; name: string; role: Parameters<typeof adminPermissions>[0] }) => ({
   id: a.id,
@@ -407,21 +408,4 @@ adminRouter.get('/audit', adminCan('read'), async (req, res) => {
     entries: rows.map((r) => ({ ...auditView(r), actorName: r.actorId ? (names.get(r.actorId) ?? null) : null, merchant: r.merchantId ? (stores.get(r.merchantId) ?? null) : null })),
     next: rows.length === 50 ? rows[rows.length - 1].createdAt.toISOString() : null,
   });
-});
-
-// ================================================================ feature flags
-
-adminRouter.get('/flags', adminCan('read'), async (_req, res) => {
-  res.json(await db.featureFlag.findMany({ orderBy: { key: 'asc' } }));
-});
-
-adminRouter.put('/flags/:key', adminCan('flags'), async (req, res) => {
-  const { enabled } = z.object({ enabled: z.boolean() }).parse(req.body);
-  const admin = adminCtx(req);
-  const before = await db.featureFlag.findUnique({ where: { key: String(req.params.key) } });
-  if (!before) throw notFound('Flag');
-  const row = await db.featureFlag.update({ where: { key: before.key }, data: { enabled } });
-  clearFlagCache();
-  await audit({ actorType: 'ADMIN', actorId: admin.id, action: 'flag.update', targetType: 'FeatureFlag', targetId: row.key, before: { enabled: before.enabled }, after: { enabled }, ip: req.ip });
-  res.json(row);
 });

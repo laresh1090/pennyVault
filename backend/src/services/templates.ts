@@ -256,7 +256,8 @@ export const templates = {
       [
         `Hi ${d.store},`,
         `${d.customer} (${d.customerEmail}) is ${d.days} days late on their plan for ${d.item}, past your ${d.grace}-day grace period. Still unpaid: ${d.owed}.`,
-        'We keep reminding them, and the plan goes back to active if they catch up. You can contact them, or cancel the plan from your dashboard.',
+        d.action ||
+          'We keep reminding them, and the plan goes back to active if they catch up. You can contact them, or cancel the plan from your dashboard.',
         d.test ? 'This is a test-mode plan: no real money moved.' : undefined,
       ],
       { label: 'Open the plan', url: d.link },
@@ -351,6 +352,22 @@ export const templates = {
       d.link ? { label: 'Open PennyVault', url: d.link } : undefined,
     ),
 
+  // A store's defaulted plan, handed to the debt collection agency the store works with
+  // (PlanRules.collectionsEmail). Test plans go to the store itself (d.test explains).
+  collections_handover: (d: TemplateData) =>
+    email(
+      `${d.test ? '[TEST] ' : ''}Debt referral from ${d.store}: ${d.customer}, ${d.owed}`,
+      [
+        d.test,
+        `${d.store} asks you to recover an unpaid installment plan. The buyer is in default (more than the store's grace period late).`,
+        `Buyer: ${d.customer}. Email: ${d.customerEmail}. Phone: ${d.customerPhone}.`,
+        `Item: ${d.item}. Still owed: ${d.owed}. Already paid: ${d.paid}.${d.since ? ` Oldest unpaid payment: ${d.since} late.` : ''}`,
+        `Reference: ${d.reference}.`,
+        d.note ? `Note from the store: ${d.note}` : undefined,
+        `Contact ${d.store} at ${d.storeContact}${d.storePhone ? ` or ${d.storePhone}` : ''} for the agreement and payment history. Automatic card charges on this plan have stopped.`,
+      ],
+    ),
+
   // ---------------------------------------------------------------- to the PennyVault team (OPS_EMAIL)
 
   admin_invite: (d: TemplateData) =>
@@ -379,3 +396,37 @@ export type Template = keyof typeof templates;
 export function render(template: Template, data: TemplateData): Rendered {
   return templates[template](data);
 }
+
+// ---------------------------------------------------------------- SMS (lib/sms.ts)
+
+/**
+ * Text messages to buyers, short enough for one or two SMS. Plain GSM characters only (a currency
+ * sign like ₦ would make every part of the message shorter), so amounts use the currency code.
+ */
+const smsTexts: Partial<Record<Template, (d: TemplateData) => string>> = {
+  customer_payment_reminder: (d) =>
+    d.overdue === 'yes'
+      ? `${d.store}: payment ${d.sequence}/${d.tenure} (${d.amount}) for ${d.item} is unpaid. Pay here: ${d.link}`
+      : `${d.store}: payment ${d.sequence}/${d.tenure} (${d.amount}) for ${d.item} is due ${d.when}. ${d.card ? 'We will charge your card.' : `Pay here: ${d.link}`}`,
+  customer_payment_overdue: (d) => `${d.store}: ${d.amount} for ${d.item} is ${d.days} overdue. Please pay now: ${d.link}`,
+  customer_charge_failed: (d) => `${d.store}: your card payment of ${d.amount} for ${d.item} didn't go through. ${d.retry ? `We'll retry on ${d.retry}, or pay now: ` : 'Pay now: '}${d.link}`,
+};
+
+const SMS_SIGNS: [RegExp, string][] = [
+  [/₦/g, 'NGN '],
+  [/GH₵/g, 'GHS '],
+  [/KSh /g, 'KES '],
+  [/€/g, 'EUR '],
+  [/[‘’]/g, "'"],
+  [/[“”]/g, '"'],
+  [/[–—]/g, '-'],
+];
+
+/** The SMS text for a template, or null if this message is email-only. */
+export function renderSms(template: Template, data: TemplateData): string | null {
+  const make = smsTexts[template];
+  if (!make) return null;
+  return SMS_SIGNS.reduce((s, [re, to]) => s.replace(re, to), make(data)).replace(/\s+/g, ' ').trim();
+}
+
+export const hasSms = (template: Template): boolean => template in smsTexts;

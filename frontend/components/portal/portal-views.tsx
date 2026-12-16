@@ -20,7 +20,7 @@ import { downloadPdf, portalApi, setToken, usePortalCtx, usePortalLoad } from ".
 
 // ==================================================================== shapes
 
-type PlanStatus = "ACTIVE" | "OVERDUE" | "DEFAULTED" | "COMPLETED" | "PAID_OFF" | "CANCELLED";
+type PlanStatus = "ACTIVE" | "OVERDUE" | "DEFAULTED" | "COMPLETED" | "PAID_OFF" | "CANCELLED" | "WRITTEN_OFF";
 type InstallmentStatus = "UPCOMING" | "DUE" | "FAILED" | "OVERDUE" | "PAID" | "WAIVED" | "CANCELLED";
 
 interface Card {
@@ -124,6 +124,7 @@ const PLAN_BADGE: Record<PlanStatus, [string, string]> = {
   COMPLETED: ["blue", "Completed"],
   PAID_OFF: ["blue", "Paid off"],
   CANCELLED: ["", "Cancelled"],
+  WRITTEN_OFF: ["", "Closed"],
 };
 
 function PlanBadge({ status }: { status: PlanStatus }) {
@@ -614,8 +615,10 @@ function PlanView() {
               </>
             ) : (
               <div className="text-center fs-14">
-                <i className={`fa-regular ${plan.status === "CANCELLED" ? "fa-circle-info" : "fa-circle-check id-color"} me-1`}></i>
-                {plan.status === "CANCELLED" ? `This plan was cancelled. Questions? Contact ${plan.store.name} at ${plan.store.contact}.` : "This plan is fully paid. Thank you!"}
+                <i className={`fa-regular ${plan.status === "CANCELLED" || plan.status === "WRITTEN_OFF" ? "fa-circle-info" : "fa-circle-check id-color"} me-1`}></i>
+                {plan.status === "CANCELLED" || plan.status === "WRITTEN_OFF"
+                  ? `This plan was ${plan.status === "CANCELLED" ? "cancelled" : "closed by the store"}. Questions? Contact ${plan.store.name} at ${plan.store.contact}.`
+                  : "This plan is fully paid. Thank you!"}
               </div>
             )}
           </div>
@@ -879,24 +882,38 @@ function ProfileForm({ initial, toast }: { initial: Profile; toast: (m: string) 
 
 // ==================================================================== /m/<token>
 
+/*
+ * A link signs in once (the API refuses it the second time), so one request per link is shared:
+ * React runs effects twice in development, and a second request would find the link used.
+ */
+const linkSignIns = new Map<string, Promise<{ token: string }>>();
+const signInWithLink = (token: string) => {
+  let p = linkSignIns.get(token);
+  if (!p) {
+    p = portalApi<{ token: string }>("/auth/link", { body: { token } });
+    linkSignIns.set(token, p);
+  }
+  return p;
+};
+
 /** The sign-in link from emails: swap it for a session and open the plan. */
 export function PortalLinkPage() {
   const { token } = useParams<{ token: string }>();
   const search = useSearchParams();
   const router = useRouter();
   const ctx = usePortalCtx();
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ used: boolean; message: string } | null>(null);
   const plan = search.get("plan");
 
   useEffect(() => {
     let live = true;
-    portalApi<{ token: string }>("/auth/link", { body: { token } })
+    signInWithLink(token)
       .then((r) => {
         if (!live) return;
         setToken(r.token);
         router.replace(plan && /^[A-Za-z0-9_-]{1,64}$/.test(plan) ? `/account/plans/${plan}` : "/account");
       })
-      .catch((e: ApiError) => live && setError(e.message));
+      .catch((e: ApiError) => live && setError({ used: e.code === "link_used", message: e.message }));
     return () => {
       live = false;
     };
@@ -906,8 +923,8 @@ export function PortalLinkPage() {
     <SignInFrame embed={ctx.embed}>
       {error ? (
         <>
-          <h3 className="mb-1">This link doesn&apos;t work</h3>
-          <p className="fs-14 mb-4">{error}</p>
+          <h3 className="mb-1">{error.used ? "This link was already used" : "This link doesn't work"}</h3>
+          <p className="fs-14 mb-4">{error.used ? "For your safety, each sign-in link works once. Sign in with your email and we'll send you a code." : error.message}</p>
           <Link href="/account" className="d-btn primary block">
             Sign in with your email
           </Link>

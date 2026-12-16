@@ -16,9 +16,11 @@ import { COUNTRY_CURRENCY, CURRENCIES, PRODUCTS, emailSchema, nameSchema, passwo
 import { audit } from '../lib/audit';
 import { totpValid } from '../lib/totp';
 import { flag } from '../lib/flags';
+import { isPaystackCurrency, PAYSTACK_CURRENCIES } from '../lib/paystack';
 import { issueApiKeys } from '../services/keys';
 import { notify } from '../services/notifications';
 import { merchantChecklist, publicMerchant, publicUser } from '../services/views';
+import { defaultFeeBps } from '../services/platform-settings';
 
 export const authRouter = Router();
 
@@ -85,7 +87,13 @@ const signupSchema = z
     // The merchant may pick any currency; without one we use the country's own.
     currency: b.currency ?? COUNTRY_CURRENCY[b.country],
     products: [...new Set(b.products)],
-  }));
+  }))
+  // Money moves through Paystack for installments and affiliate payouts: only its currencies work.
+  .superRefine((b, ctx) => {
+    if (b.products.some((p) => p !== 'harjota') && !isPaystackCurrency(b.currency)) {
+      ctx.addIssue({ code: 'custom', path: ['currency'], message: `Installments and affiliates work in ${PAYSTACK_CURRENCIES.join(', ')}. Choose one of these.` });
+    }
+  });
 
 authRouter.post('/signup', async (req, res) => {
   const body = signupSchema.parse(req.body);
@@ -98,6 +106,7 @@ authRouter.post('/signup', async (req, res) => {
 
   const passwordHash = await argon2.hash(body.password);
   const slug = await uniqueSlug(body.businessName);
+  const pvFeeBps = await defaultFeeBps();
 
   const user = await db.$transaction(async (tx) => {
     // the email is checked above, but two sign-ups can arrive at the same moment
@@ -111,7 +120,7 @@ authRouter.post('/signup', async (req, res) => {
         country: body.country,
         currency: body.currency,
         enabledProducts: body.products,
-        pvFeeBps: config.DEFAULT_PV_FEE_BPS,
+        pvFeeBps,
         rules: { create: {} }, // default plan rules (3-6 months, 0% markup)
       },
     });

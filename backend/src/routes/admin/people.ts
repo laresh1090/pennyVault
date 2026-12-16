@@ -438,7 +438,7 @@ adminPeopleRouter.put('/customers/:id', adminCan('users'), async (req, res) => {
   let phone: string | null = null;
   if (body.phone) {
     phone = normalizeNgPhone(body.phone);
-    if (!phone) throw badRequest('bad_phone', 'Enter a valid Nigerian phone number.');
+    if (!phone) throw badRequest('bad_phone', 'Enter a valid phone number (with + and the country code if it is not Nigerian).');
   }
   try {
     await db.customer.update({ where: { id: c.id }, data: { firstName: body.firstName, lastName: body.lastName, email: body.email, phone, ...(body.email !== c.email ? { emailVerifiedAt: null } : {}) } });

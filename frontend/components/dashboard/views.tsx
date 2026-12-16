@@ -6,9 +6,10 @@ import { api, ApiError, setDashboardMode, type Merchant, type ProductKey } from 
 import { confirmAction, showError, showFieldErrors, showInfo, type FieldIssue } from "@/lib/alerts";
 import { accountNumberOk, cleanAccountNumber, countryByCode, currencyByCode, CURRENCIES, tenDigitAccounts } from "@/lib/geo";
 import Modal from "@/components/ui/modal";
-import { OUTLET_KINDS, WEEKDAYS } from "@/components/onboarding/product-setup";
+import { OUTLET_KINDS, WEEKDAYS, type AffiliateProgram } from "@/components/onboarding/product-setup";
 import { PRODUCT_KEYS, PRODUCT_META, useDashboard } from "./dashboard-context";
 import { AgreementCard, DiscoveryCard, DomainsCard, InstallmentsRulesCard, KeysCard, PriceProtectionCard } from "./installments-settings";
+import { AffiliatesProgramCard } from "./affiliates-settings";
 import { Empty, Head, Loading, ProductOff, Stat, Table, useLoad } from "./ui";
 import { InstallmentsNumbers, RecentActivity } from "./plan-views";
 import { WebhooksPane } from "./webhooks-settings";
@@ -248,16 +249,7 @@ export function OverviewView() {
 
 // ==================================================================== AFFILIATES
 
-interface Program {
-  programName: string;
-  commissionType: "PERCENT" | "FIXED" | "PER_INSTALLMENT";
-  commissionBps: number;
-  commissionKobo: string | number;
-  approval: "MANUAL" | "AUTO";
-  payoutSchedule: "WEEKLY" | "MONTHLY";
-  holdDays: number;
-  cookieDays: number;
-}
+type Program = AffiliateProgram;
 
 export function AffiliatesView() {
   const { me, money } = useDashboard();
@@ -302,6 +294,8 @@ export function AffiliatesView() {
                 <div className="d-kv">
                   <div><small>Program name</small><b>{program.programName}</b></div>
                   <div><small>Commission</small><b>{commission}</b></div>
+                  <div><small>Structure</small><b>{program.structure === "NESTED" ? `Nested, ${program.levels} levels earn` : "Direct"}</b></div>
+                  {program.paused && <div><small>Status</small><b>Paused</b></div>}
                   <div><small>New affiliates</small><b>{program.approval === "AUTO" ? "Approved automatically" : "You approve each one"}</b></div>
                   <div><small>Payouts</small><b>{program.payoutSchedule === "WEEKLY" ? "Weekly" : "Monthly"}, after {program.holdDays} days</b></div>
                   <div><small>Referral window</small><b>{program.cookieDays} days after a click</b></div>
@@ -579,6 +573,7 @@ function ProductsPane() {
           <AgreementCard />
         </>
       )}
+      {me.merchant.enabledProducts.includes("affiliates") && me.merchant.onboarding.setupDone.includes("affiliates") && <AffiliatesProgramCard />}
     </div>
   );
 }

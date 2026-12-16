@@ -212,6 +212,10 @@ export function InstallmentsSetup({
 // ==================================================================== AFFILIATES
 
 export type CommissionType = "PERCENT" | "FIXED" | "PER_INSTALLMENT";
+export type Structure = "DIRECT" | "NESTED";
+
+/** Most levels that can earn on one sale (the seller plus 4 above them). */
+export const MAX_LEVELS = 5;
 
 export interface AffiliatesForm {
   programName: string;
@@ -222,6 +226,51 @@ export interface AffiliatesForm {
   payoutSchedule: "WEEKLY" | "MONTHLY";
   holdDays: number;
   cookieDays: number;
+  structure: Structure;
+  levels: number;
+  /** what level 2, 3... earn: percent of the sale, or an amount for fixed programs */
+  levelRates: string[];
+}
+
+/** The saved program, as GET /v1/merchant/affiliates/program returns it. */
+export interface AffiliateProgram {
+  programName: string;
+  commissionType: CommissionType;
+  commissionBps: number;
+  commissionKobo: string;
+  approval: "MANUAL" | "AUTO";
+  payoutSchedule: "WEEKLY" | "MONTHLY";
+  holdDays: number;
+  cookieDays: number;
+  structure: Structure;
+  levels: number;
+  levelBps: number[];
+  levelKobo: string[];
+  attribution: "LAST_CLICK" | "FIRST_CLICK";
+  minPayoutKobo: string;
+  terms: string | null;
+  landingUrl: string | null;
+  paused: boolean;
+}
+
+const grouped = (n: number) => (n ? n.toLocaleString("en-NG") : "");
+const pctString = (bps: number) => (bps ? String(bps / 100) : "");
+
+export function affiliatesFromProgram(p: AffiliateProgram): AffiliatesForm {
+  const fixed = p.commissionType === "FIXED";
+  return {
+    programName: p.programName,
+    commissionType: p.commissionType,
+    percent: fixed ? "5" : pctString(p.commissionBps),
+    fixedNaira: fixed ? grouped(Number(p.commissionKobo) / 100) : "",
+    approval: p.approval,
+    payoutSchedule: p.payoutSchedule,
+    holdDays: p.holdDays,
+    cookieDays: p.cookieDays,
+    structure: p.structure,
+    levels: p.structure === "NESTED" ? p.levels : 2,
+    levelRates: fixed ? p.levelKobo.map((k) => grouped(Number(k) / 100)) : p.levelBps.map(pctString),
+  };
 }
 
 export const affiliatesDefaults = (businessName = ""): AffiliatesForm => ({
@@ -233,15 +282,26 @@ export const affiliatesDefaults = (businessName = ""): AffiliatesForm => ({
   payoutSchedule: "WEEKLY",
   holdDays: 14,
   cookieDays: 30,
+  structure: "DIRECT",
+  levels: 2,
+  levelRates: [],
 });
+
+/** The upline rates the form currently needs (level 2..levels), padded with blanks. */
+const uplineRates = (f: AffiliatesForm) => Array.from({ length: Math.max(0, f.levels - 1) }, (_, i) => f.levelRates[i] ?? "");
 
 const naira = (s: string) => Number(s.replace(/[^0-9.]/g, ""));
 
 export function validateAffiliates(f: AffiliatesForm): Invalid {
+  const fixed = f.commissionType === "FIXED";
+  const nested = f.structure === "NESTED";
+  const rates = uplineRates(f);
+  const total = pct(f.percent) + (nested ? rates.reduce((a, r) => a + pct(r), 0) : 0);
   return {
     programName: f.programName.trim().length < 2,
-    percent: f.commissionType !== "FIXED" && !(pct(f.percent) > 0 && pct(f.percent) <= 50),
-    fixedNaira: f.commissionType === "FIXED" && !(naira(f.fixedNaira) > 0),
+    percent: !fixed && !(pct(f.percent) > 0 && pct(f.percent) <= 50),
+    fixedNaira: fixed && !(naira(f.fixedNaira) > 0),
+    levelRates: nested && (rates.some((r) => !((fixed ? naira(r) : pct(r)) > 0)) || (!fixed && total > 50)),
   };
 }
 
@@ -254,7 +314,21 @@ export const affiliatesPayload = (f: AffiliatesForm) => ({
   payoutSchedule: f.payoutSchedule,
   holdDays: f.holdDays,
   cookieDays: f.cookieDays,
+  structure: f.structure,
+  levels: f.structure === "NESTED" ? f.levels : 1,
+  levelBps: f.structure === "NESTED" && f.commissionType !== "FIXED" ? uplineRates(f).map(toBps) : [],
+  levelKobo: f.structure === "NESTED" && f.commissionType === "FIXED" ? uplineRates(f).map((r) => Math.round(naira(r) * 100)) : [],
 });
+
+const LEVEL_NAMES = ["", "The affiliate who made the sale", "The person who recruited them", "One level above that", "Two levels above", "Three levels above"];
+
+/** "₦5,000 / ₦2,000 / ₦1,000" style example of what each level earns on a sale of `sale` (naira). */
+function costExample(f: AffiliatesForm, sale: number) {
+  const fixed = f.commissionType === "FIXED";
+  const direct = fixed ? naira(f.fixedNaira) : (sale * pct(f.percent)) / 100;
+  const ups = f.structure === "NESTED" ? uplineRates(f).map((r) => (fixed ? naira(r) : (sale * pct(r)) / 100)) : [];
+  return { levels: [direct, ...ups].map((v) => (Number.isFinite(v) ? Math.round(v) : 0)), total: Math.round([direct, ...ups].reduce((a, b) => a + (Number.isFinite(b) ? b : 0), 0)) };
+}
 
 export function AffiliatesSetup({
   value: f,
@@ -262,6 +336,7 @@ export function AffiliatesSetup({
   invalid,
   errors,
   currency = "NGN",
+  installments = false,
 }: {
   value: AffiliatesForm;
   onChange: (f: AffiliatesForm) => void;
@@ -269,9 +344,16 @@ export function AffiliatesSetup({
   errors: Errors;
   /** the merchant's currency, for the fixed-amount field */
   currency?: string;
+  /** the store also has Installments: offer commission per installment */
+  installments?: boolean;
 }) {
   const set = <K extends keyof AffiliatesForm>(k: K, v: AffiliatesForm[K]) => onChange({ ...f, [k]: v });
   const isFixed = f.commissionType === "FIXED";
+  const sym = currencySymbol(currency);
+  const rates = uplineRates(f);
+  const setRate = (i: number, v: string) => set("levelRates", rates.map((r, j) => (j === i ? v : r)));
+  const SALE = 100_000;
+  const example = costExample(f, SALE);
 
   return (
     <div className="row g-3">
@@ -290,7 +372,7 @@ export function AffiliatesSetup({
           options={[
             { v: "PERCENT", label: "% of each sale", icon: "fa-percent" },
             { v: "FIXED", label: "Fixed amount per sale", icon: "fa-tag" },
-            { v: "PER_INSTALLMENT", label: "% of each installment", icon: "fa-calendar-check" },
+            ...(installments || f.commissionType === "PER_INSTALLMENT" ? [{ v: "PER_INSTALLMENT" as const, label: "% of each installment", icon: "fa-calendar-check" }] : []),
           ]}
         />
       </div>
@@ -330,6 +412,76 @@ export function AffiliatesSetup({
             <FieldError errors={errors} k="percent" />
           </>
         )}
+      </div>
+
+      <div className="col-12 d-field" data-field="structure">
+        <label>How is your program set up?</label>
+        <Choices
+          value={f.structure}
+          onChange={(v) => set("structure", v)}
+          options={[
+            { v: "DIRECT", label: "Direct", icon: "fa-user" },
+            { v: "NESTED", label: "Nested (network)", icon: "fa-sitemap" },
+          ]}
+        />
+        <div className="d-hint">
+          {f.structure === "DIRECT"
+            ? "Each affiliate earns on the sales they bring in. Simple, and the most common."
+            : "Affiliates can recruit their own sub-affiliates and also earn a share of their sales, like a real estate agency."}
+        </div>
+      </div>
+
+      {f.structure === "NESTED" && (
+        <div className="col-12 d-field" data-field="levelRates">
+          <label htmlFor="a-levels">Levels that earn on a sale</label>
+          <select id="a-levels" className="d-input mb-2" style={{ maxWidth: 260 }} value={f.levels} onChange={(e) => set("levels", Number(e.target.value))}>
+            {Array.from({ length: MAX_LEVELS - 1 }, (_, i) => i + 2).map((n) => (
+              <option key={n} value={n}>{n} levels{n === 2 ? " (affiliate + recruiter)" : ""}</option>
+            ))}
+          </select>
+          <div className="pv-level-rates">
+            <div className="pv-level-row">
+              <span className="pv-level-n">1</span>
+              <span className="pv-level-name">{LEVEL_NAMES[1]}</span>
+              <b>{isFixed ? `${sym}${f.fixedNaira || "0"}` : `${f.percent || "0"}%`}</b>
+            </div>
+            {rates.map((r, i) => (
+              <div className="pv-level-row" key={i}>
+                <span className="pv-level-n">{i + 2}</span>
+                <label className="pv-level-name" htmlFor={`a-level-${i + 2}`}>{LEVEL_NAMES[i + 2]}</label>
+                <div className={`pv-affix pv-level-input${invalid.levelRates && !((isFixed ? naira(r) : pct(r)) > 0) ? " is-invalid" : ""}`}>
+                  {isFixed && <span>{sym}</span>}
+                  <input
+                    id={`a-level-${i + 2}`}
+                    inputMode="decimal"
+                    placeholder={isFixed ? "2,000" : "2"}
+                    value={r}
+                    onChange={(e) => {
+                      const n = Number(e.target.value.replace(/\D/g, ""));
+                      setRate(i, isFixed ? (n ? n.toLocaleString("en-NG") : "") : e.target.value.replace(/[^0-9.]/g, ""));
+                    }}
+                  />
+                  {!isFixed && <span>%</span>}
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="d-hint">
+            {isFixed ? "Paid per sale on top of the seller's amount." : `Of the sale, on top of the seller's commission. All levels together can be up to 50%.`} Commission is only ever earned on real sales, never for recruiting someone.
+          </div>
+          <FieldError errors={errors} k="levelRates" />
+        </div>
+      )}
+
+      <div className="col-12">
+        <div className="pv-cost-preview">
+          <i className="fa-regular fa-calculator"></i>
+          <span>
+            On a {sym}{SALE.toLocaleString("en-NG")} sale you pay{" "}
+            <b>{sym}{example.total.toLocaleString("en-NG")}</b> in commission
+            {example.levels.length > 1 && <> ({example.levels.map((v) => `${sym}${v.toLocaleString("en-NG")}`).join(" + ")}, when every level is filled)</>}.
+          </span>
+        </div>
       </div>
 
       <div className="col-md-6 d-field">

@@ -97,6 +97,8 @@ const ISSUES: Record<string, { label: string; message: string }> = {
   programName: { label: "Program name", message: "Give your affiliate program a name." },
   percent: { label: "Commission", message: "Enter a commission between 0.1% and 50%." },
   fixedNaira: { label: "Commission amount", message: "Enter how much affiliates earn per sale." },
+  levelRates: { label: "Upline levels", message: "Enter what each upline level earns. All levels together can be up to 50% of the sale." },
+  levels: { label: "Levels", message: "Choose 2 to 5 levels." },
   outlets: { label: "Where you sell", message: "Give every outlet a name, or remove the empty rows." },
   reportEmail: { label: "Report email", message: "Enter the email address for your weekly report." },
 };
@@ -122,6 +124,8 @@ const FIELD_MAP: Record<string, string> = {
   markupBpsByTenure: "markup",
   commissionBps: "percent",
   commissionKobo: "fixedNaira",
+  levelBps: "levelRates",
+  levelKobo: "levelRates",
 };
 
 const sortProducts = (list: ProductKey[]) => PRODUCT_KEYS.filter((k) => list.includes(k));
@@ -743,8 +747,8 @@ export default function OnboardingWizard() {
               <div className={`pv-pane${step === "affiliates" ? " active" : ""}`}>
                 {stepLabel}
                 <h3>Set up your affiliate program</h3>
-                <p className="mb-4">Decide what affiliates earn and how they get paid. Payouts go out from your PennyVault balance.</p>
-                <AffiliatesSetup currency={merchant?.currency ?? form.currency} value={aff} onChange={onSetupChange(setAff)} invalid={invalid} errors={fieldErrors} />
+                <p className="mb-4">Decide what affiliates earn and how they get paid. PennyVault works out who is owed what; you pay them from your own Paystack account in one click, or from your bank.</p>
+                <AffiliatesSetup installments={products.includes("installments")} currency={merchant?.currency ?? form.currency} value={aff} onChange={onSetupChange(setAff)} invalid={invalid} errors={fieldErrors} />
               </div>
             )}
             {products.includes("harjota") && (

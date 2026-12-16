@@ -693,6 +693,17 @@ body.pv-dash .d-plain-list i { width: 18px; text-align: center; margin-right: 6p
 .pv-choices.pv-choices-sm button { padding: 9px 6px; font-size: 13px; }
 .fs-13 { font-size: 13px; }
 
+/* ------------------------------------------------------------------ affiliates: nested levels (onboarding + settings) */
+.pv-level-rates { display: grid; gap: 8px; }
+.pv-level-row { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border: 1px solid var(--d-line, #e3e8e5); border-radius: 10px; background: #fff; }
+.pv-level-n { width: 26px; height: 26px; flex: none; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700; color: var(--primary-color); background: rgba(14, 143, 98, .1); }
+.pv-level-name, .d-field label.pv-level-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 400; margin: 0; color: var(--d-text, #1f2a24); }
+.pv-level-row > b { font-size: 14px; padding-right: 4px; }
+.pv-level-input { width: 130px; flex: none; }
+.pv-level-input > input { padding: 8px 10px; font-size: 14px; }
+.pv-cost-preview { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border-radius: 10px; background: rgba(14, 143, 98, .06); font-size: 14px; line-height: 1.5; color: var(--d-text, #1f2a24); }
+.pv-cost-preview > i { color: var(--primary-color); margin-top: 3px; }
+
 /* ------------------------------------------------------------------ buyer agreement (dashboard preview + checkout) */
 .pv-agreement { font-size: 14px; line-height: 1.6; color: var(--d-text, #1f2a24); }
 .pv-agreement section { padding: 0; margin: 0; }

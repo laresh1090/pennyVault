@@ -18,11 +18,11 @@ enum Mode {
 }
 
 enum MerchantStatus {
-  ONBOARDING      // signed up, still setting up
-  PENDING_REVIEW  // submitted, waiting for PennyVault admin
-  ACTIVE          // approved, live mode allowed
-  SUSPENDED       // blocked by admin
-  REJECTED        // review failed (can fix and resubmit)
+  ONBOARDING // signed up, still setting up
+  PENDING_REVIEW // submitted, waiting for PennyVault admin
+  ACTIVE // approved, live mode allowed
+  SUSPENDED // blocked by admin
+  REJECTED // review failed (can fix and resubmit)
 }
 
 enum MerchantRole {
@@ -34,52 +34,52 @@ enum MerchantRole {
 }
 
 enum FeePaidBy {
-  MERCHANT  // PennyVault fee comes out of the merchant's share (default)
-  CUSTOMER  // PennyVault fee is added to what the customer pays
+  MERCHANT // PennyVault fee comes out of the merchant's share (default)
+  CUSTOMER // PennyVault fee is added to what the customer pays
 }
 
 enum ReleasePolicy {
-  ON_FIRST_PAYMENT  // merchant gives the item after the first installment
-  ON_FULL_PAYMENT   // merchant gives the item after the last installment (layaway)
-  MERCHANT_DECIDES  // merchant decides per plan
+  ON_FIRST_PAYMENT // merchant gives the item after the first installment
+  ON_FULL_PAYMENT // merchant gives the item after the last installment (layaway)
+  MERCHANT_DECIDES // merchant decides per plan
 }
 
 enum PriceSource {
-  CATALOG_ONLY            // only products saved in PennyVault (safe, default)
-  PAGE_PRICE_WITH_LIMITS  // price read from the web page, within min/max (merchant must check)
-  SERVER_SESSION          // only sessions created by the merchant's server (safest)
+  CATALOG_ONLY // only products saved in PennyVault (safe, default)
+  PAGE_PRICE_WITH_LIMITS // price read from the web page, within min/max (merchant must check)
+  SERVER_SESSION // only sessions created by the merchant's server (safest)
 }
 
 enum Discovery {
-  OFF     // only items typed into the catalog
-  REVIEW  // items found on the merchant's website wait for approval (default)
-  AUTO    // items found on the website are offered at once if within the price limits
+  OFF // only items typed into the catalog
+  REVIEW // items found on the merchant's website wait for approval (default)
+  AUTO // items found on the website are offered at once if within the price limits
 }
 
 enum CheckoutStatus {
-  OPEN             // created, customer choosing a plan
-  VERIFIED         // customer verified their OTP code
-  PAYMENT_PENDING  // sent to Paystack, waiting for result
-  COMPLETED        // first payment succeeded, plan created
+  OPEN // created, customer choosing a plan
+  VERIFIED // customer verified their OTP code
+  PAYMENT_PENDING // sent to Paystack, waiting for result
+  COMPLETED // first payment succeeded, plan created
   EXPIRED
 }
 
 enum PlanStatus {
   ACTIVE
   OVERDUE
-  COMPLETED  // all installments paid on schedule
-  PAID_OFF   // customer paid everything early
-  DEFAULTED  // overdue longer than the grace period
+  COMPLETED // all installments paid on schedule
+  PAID_OFF // customer paid everything early
+  DEFAULTED // overdue longer than the grace period
   CANCELLED
   WRITTEN_OFF // defaulted, and the store stopped collecting: the rest is a loss (closed)
 }
 
 /// What happens when a plan defaults (overdue past the grace days). The store chooses.
 enum DefaultAction {
-  KEEP_CHARGING  // keep trying the saved card on its retry days (the plan stays open)
-  STOP_CHARGING  // no more automatic charges; the buyer can still pay from the portal
-  COLLECTIONS    // stop charging and send the debt to the store's collections partner
-  WRITE_OFF      // close the plan; what is unpaid is written off
+  KEEP_CHARGING // keep trying the saved card on its retry days (the plan stays open)
+  STOP_CHARGING // no more automatic charges; the buyer can still pay from the portal
+  COLLECTIONS // stop charging and send the debt to the store's collections partner
+  WRITE_OFF // close the plan; what is unpaid is written off
 }
 
 enum ReleaseStatus {
@@ -88,10 +88,10 @@ enum ReleaseStatus {
 }
 
 enum InstallmentStatus {
-  UPCOMING   // in the future
-  DUE        // due today
-  FAILED     // automatic charge failed, will retry
-  OVERDUE    // due date passed, not paid
+  UPCOMING // in the future
+  DUE // due today
+  FAILED // automatic charge failed, will retry
+  OVERDUE // due date passed, not paid
   PAID
   WAIVED
   CANCELLED
@@ -101,7 +101,7 @@ enum TxnKind {
   FIRST_INSTALLMENT
   INSTALLMENT
   PAYOFF
-  CARD_CHECK  // small charge to save a new card (refunded)
+  CARD_CHECK // small charge to save a new card (refunded)
 }
 
 enum TxnStatus {
@@ -165,15 +165,20 @@ model Merchant {
   createdAt              DateTime       @default(now())
   updatedAt              DateTime       @updatedAt
 
-  users        MerchantUser[]
-  apiKeys      ApiKey[]
-  rules        PlanRules?
-  products     Product[]
-  checkouts    CheckoutSession[]
-  plans        Plan[]
-  transactions Transaction[]
-  endpoints    WebhookEndpoint[]
+  users            MerchantUser[]
+  apiKeys          ApiKey[]
+  rules            PlanRules?
+  products         Product[]
+  checkouts        CheckoutSession[]
+  plans            Plan[]
+  transactions     Transaction[]
+  endpoints        WebhookEndpoint[]
   affiliateProgram AffiliateProgram?
+  affiliates       Affiliate[]
+  referrals        Referral[]
+  affiliatePayouts AffiliatePayout[]
+  paystackLinks    MerchantPaystackLink[]
+  subscriptions    Subscription[]
   harjota          HarjotaWorkspace?
   outlets          HarjotaOutlet[]
   flags            MerchantFlag[]
@@ -186,9 +191,9 @@ model MerchantUser {
   email         String       @unique
   name          String
   role          MerchantRole @default(OWNER)
-  passwordHash  String?      // null until an invited user accepts
+  passwordHash  String? // null until an invited user accepts
   emailVerified Boolean      @default(false)
-  totpSecretEnc String?      // 2FA secret (encrypted); null = 2FA off
+  totpSecretEnc String? // 2FA secret (encrypted); null = 2FA off
   active        Boolean      @default(true)
   lastLoginAt   DateTime?
   createdAt     DateTime     @default(now())
@@ -214,7 +219,7 @@ model PlanRules {
   merchant               Merchant      @relation(fields: [merchantId], references: [id])
   allowedTenures         Int[]         @default([3, 4, 5, 6])
   markupBpsByTenure      Json          @default("{}") // {"3":500,"6":1000} = 5% for 3 months, 10% for 6
-  minFirstPaymentBps     Int           @default(0)    // 2000 = first payment at least 20% of total
+  minFirstPaymentBps     Int           @default(0) // 2000 = first payment at least 20% of total
   minPriceKobo           BigInt        @default(0)
   maxPriceKobo           BigInt?
   feePaidBy              FeePaidBy     @default(MERCHANT)
@@ -228,31 +233,31 @@ model PlanRules {
   retryDays              Int[]         @default([1, 3]) // retry failed autopay 1 and 3 days after due date
   termsText              String?
   defaultAction          DefaultAction @default(KEEP_CHARGING)
-  collectionsEmail       String?       // the store's collections partner (COLLECTIONS)
+  collectionsEmail       String? // the store's collections partner (COLLECTIONS)
   updatedAt              DateTime      @updatedAt
 }
 
 model Product {
-  id               String    @id @default(cuid())
+  id               String            @id @default(cuid())
   merchantId       String
-  merchant         Merchant  @relation(fields: [merchantId], references: [id])
+  merchant         Merchant          @relation(fields: [merchantId], references: [id])
   name             String
   sku              String?
   priceKobo        BigInt
-  currency         String?   // set for items read from a website; null = the merchant's currency
+  currency         String? // set for items read from a website; null = the merchant's currency
   imageUrl         String?
-  active           Boolean   @default(true)
-  source           String    @default("manual") // manual | website
-  pageUrl          String?   // product page the item was read from (normalised)
-  needsReview      Boolean   @default(false)    // found on the website, waiting for the merchant
-  reviewReason     String?   // new | price_drop | out_of_limits
-  pendingPriceKobo BigInt?   // a big price drop held until the merchant approves it
-  planOptions      Json?     // per-item plan settings; null = the store's rules
-  variants         Json?     // [{name, sku, priceKobo, ref}] read from the page (sizes, colours...)
+  active           Boolean           @default(true)
+  source           String            @default("manual") // manual | website
+  pageUrl          String? // product page the item was read from (normalised)
+  needsReview      Boolean           @default(false) // found on the website, waiting for the merchant
+  reviewReason     String? // new | price_drop | out_of_limits
+  pendingPriceKobo BigInt? // a big price drop held until the merchant approves it
+  planOptions      Json? // per-item plan settings; null = the store's rules
+  variants         Json? // [{name, sku, priceKobo, ref}] read from the page (sizes, colours...)
   lastCheckedAt    DateTime? // our server last read the page
   lastSeenAt       DateTime? // the widget last showed this item
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
   checkouts        CheckoutSession[]
 
   @@unique([merchantId, sku])
@@ -289,8 +294,8 @@ model PaymentAuthorization {
   mode                 Mode
   customerId           String
   customer             Customer  @relation(fields: [customerId], references: [id])
-  authorizationCodeEnc String    // ENCRYPTED Paystack authorization_code
-  signature            String    // Paystack card fingerprint: same card = same signature
+  authorizationCodeEnc String // ENCRYPTED Paystack authorization_code
+  signature            String // Paystack card fingerprint: same card = same signature
   last4                String
   expMonth             String
   expYear              String
@@ -311,7 +316,7 @@ model CheckoutSession {
   merchantId        String
   merchant          Merchant       @relation(fields: [merchantId], references: [id])
   mode              Mode
-  source            String         // catalog | page | server
+  source            String // catalog | page | server
   productId         String?
   product           Product?       @relation(fields: [productId], references: [id])
   itemName          String
@@ -324,13 +329,13 @@ model CheckoutSession {
   returnUrl         String?
   status            CheckoutStatus @default(OPEN)
   tenure            Int?
-  quote             Json?          // frozen numbers the customer agreed to
-  customerDraft     Json?          // name/email/phone before OTP is verified
-  prefill           Json?          // buyer details the store's server sent (POST /v1/sessions): fills the form
+  quote             Json? // frozen numbers the customer agreed to
+  customerDraft     Json? // name/email/phone before OTP is verified
+  prefill           Json? // buyer details the store's server sent (POST /v1/sessions): fills the form
   customerId        String?
   customer          Customer?      @relation(fields: [customerId], references: [id])
-  checkoutTokenHash String?        // proves the verified person is the one paying
-  consent           Json?          // exact terms + autopay consent, time, IP
+  checkoutTokenHash String? // proves the verified person is the one paying
+  consent           Json? // exact terms + autopay consent, time, IP
   paystackRef       String?
   expiresAt         DateTime
   createdAt         DateTime       @default(now())
@@ -366,7 +371,7 @@ model Plan {
   autopay         Boolean               @default(false)
   authorizationId String?
   authorization   PaymentAuthorization? @relation(fields: [authorizationId], references: [id])
-  terms           Json                  // copy of merchant rules at purchase time
+  terms           Json // copy of merchant rules at purchase time
   consent         Json
   notes           String?
   createdAt       DateTime              @default(now())
@@ -374,9 +379,9 @@ model Plan {
   completedAt     DateTime?
   cancelledAt     DateTime?
   chargesStopped  Boolean               @default(false) // no automatic charges (default action or the store)
-  collectionsAt   DateTime?             // sent to the store's collections partner
+  collectionsAt   DateTime? // sent to the store's collections partner
   writtenOffAt    DateTime?
-  writtenOffKobo  BigInt?               // what was still unpaid when it was written off
+  writtenOffKobo  BigInt? // what was still unpaid when it was written off
 
   installments Installment[]
   transactions Transaction[]
@@ -390,7 +395,7 @@ model Installment {
   id            String            @id @default(cuid())
   planId        String
   plan          Plan              @relation(fields: [planId], references: [id])
-  sequence      Int               // 1, 2, 3...
+  sequence      Int // 1, 2, 3...
   dueDate       DateTime          @db.Date
   amountKobo    BigInt
   lateFeeKobo   BigInt            @default(0)
@@ -408,40 +413,40 @@ model Installment {
 // ---------------------------------------------------------------- MONEY
 
 model Transaction {
-  id              String       @id @default(cuid())
+  id              String        @id @default(cuid())
   mode            Mode
   merchantId      String
-  merchant        Merchant     @relation(fields: [merchantId], references: [id])
+  merchant        Merchant      @relation(fields: [merchantId], references: [id])
   customerId      String
-  customer        Customer     @relation(fields: [customerId], references: [id])
+  customer        Customer      @relation(fields: [customerId], references: [id])
   planId          String?
-  plan            Plan?        @relation(fields: [planId], references: [id])
+  plan            Plan?         @relation(fields: [planId], references: [id])
   installmentId   String?
-  installment     Installment? @relation(fields: [installmentId], references: [id])
+  installment     Installment?  @relation(fields: [installmentId], references: [id])
   checkoutId      String?
   kind            TxnKind
-  status          TxnStatus    @default(PENDING)
-  paystackRef     String       @unique
+  status          TxnStatus     @default(PENDING)
+  paystackRef     String        @unique
   channel         String?
-  currency        String       @default("NGN") // also picks the Paystack account (lib/paystack.ts)
+  currency        String        @default("NGN") // also picks the Paystack account (lib/paystack.ts)
   amountKobo      BigInt
-  paystackFeeKobo BigInt       @default(0)
-  pvFeeKobo       BigInt       @default(0)
-  merchantNetKobo BigInt       @default(0)
-  refundedKobo    BigInt       @default(0)
+  paystackFeeKobo BigInt        @default(0)
+  pvFeeKobo       BigInt        @default(0)
+  merchantNetKobo BigInt        @default(0)
+  refundedKobo    BigInt        @default(0)
   failureReason   String?
-  needsReview     Boolean      @default(false)
+  needsReview     Boolean       @default(false)
   reviewNote      String?
   // Recorded by the store by hand (the buyer paid cash, transfer, POS...). Never went through
   // Paystack: it can't be refunded or reconciled there, and PennyVault's fee on it is owed by the store.
-  manual          Boolean      @default(false)
-  recordedById    String?      // the MerchantUser who recorded it
-  feeCollectedAt  DateTime?    // manual payments: when PennyVault collected its fee from the store
+  manual          Boolean       @default(false)
+  recordedById    String? // the MerchantUser who recorded it
+  feeCollectedAt  DateTime? // manual payments: when PennyVault collected its fee from the store
   meta            Json?
-  raw             Json?        // cleaned Paystack response (no card tokens)
+  raw             Json? // cleaned Paystack response (no card tokens)
   paidAt          DateTime?
-  createdAt       DateTime     @default(now())
-  updatedAt       DateTime     @updatedAt
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
   ledger          LedgerEntry[]
 
   @@index([merchantId, mode, createdAt])
@@ -455,8 +460,8 @@ model LedgerEntry {
   mode          Mode
   transactionId String
   transaction   Transaction @relation(fields: [transactionId], references: [id])
-  account       String      // CUSTOMER_PAYMENT | PAYSTACK_FEE | PV_REVENUE | MERCHANT_SETTLEMENT | REFUND
-  amountKobo    BigInt      // + money in, - money out. Entries for one payment add up to 0.
+  account       String // CUSTOMER_PAYMENT | PAYSTACK_FEE | PV_REVENUE | MERCHANT_SETTLEMENT | REFUND
+  amountKobo    BigInt // + money in, - money out. Entries for one payment add up to 0.
   createdAt     DateTime    @default(now())
 
   @@index([transactionId])
@@ -558,8 +563,8 @@ model AdminUser {
   email         String    @unique
   name          String
   role          AdminRole
-  passwordHash  String?   // null until the person opens their setup link
-  totpSecretEnc String?   // 2FA is required for every admin; null until set up
+  passwordHash  String? // null until the person opens their setup link
+  totpSecretEnc String? // 2FA is required for every admin; null until set up
   active        Boolean   @default(true)
   invitedById   String?
   lastLoginAt   DateTime?
@@ -623,14 +628,14 @@ model ReconciliationRun {
 // ---------------------------------------------------------------- AFFILIATES (program settings)
 
 enum CommissionType {
-  PERCENT          // commissionBps of each sale
-  FIXED            // commissionKobo per sale
-  PER_INSTALLMENT  // commissionBps of each installment as it is collected
+  PERCENT // commissionBps of each sale
+  FIXED // commissionKobo per sale
+  PER_INSTALLMENT // commissionBps of each installment as it is collected
 }
 
 enum AffiliateApproval {
-  MANUAL  // merchant approves each applicant
-  AUTO    // anyone who applies is in
+  MANUAL // merchant approves each applicant
+  AUTO // anyone who applies is in
 }
 
 enum PayoutSchedule {
@@ -639,19 +644,355 @@ enum PayoutSchedule {
 }
 
 model AffiliateProgram {
-  id             String            @id @default(cuid())
-  merchantId     String            @unique
-  merchant       Merchant          @relation(fields: [merchantId], references: [id])
+  id             String             @id @default(cuid())
+  merchantId     String             @unique
+  merchant       Merchant           @relation(fields: [merchantId], references: [id])
   programName    String
-  commissionType CommissionType    @default(PERCENT)
-  commissionBps  Int               @default(500)  // 500 = 5%
-  commissionKobo BigInt            @default(0)
-  approval       AffiliateApproval @default(MANUAL)
-  payoutSchedule PayoutSchedule    @default(WEEKLY)
-  holdDays       Int               @default(14)   // commission waits out the refund window
-  cookieDays     Int               @default(30)   // how long a click still earns credit
-  createdAt      DateTime          @default(now())
-  updatedAt      DateTime          @updatedAt
+  commissionType CommissionType     @default(PERCENT)
+  commissionBps  Int                @default(500) // 500 = 5%
+  commissionKobo BigInt             @default(0)
+  approval       AffiliateApproval  @default(MANUAL)
+  payoutSchedule PayoutSchedule     @default(WEEKLY)
+  holdDays       Int                @default(14) // commission waits out the refund window
+  cookieDays     Int                @default(30) // how long a click still earns credit
+  structure      AffiliateStructure @default(DIRECT)
+  levels         Int                @default(1) // NESTED: levels that earn on a sale (2..5); DIRECT is always 1
+  levelBps       Int[]              @default([]) // PERCENT: upline rate for level 2..levels (bps of the sale)
+  levelKobo      BigInt[]           @default([]) // FIXED: upline amount for level 2..levels
+  attribution    Attribution        @default(LAST_CLICK)
+  minPayoutKobo  BigInt             @default(0) // balances below this wait for the next payout
+  terms          String? // shown on the join page
+  landingUrl     String? // where short links (/r/<store>/<code>) send people; default the store's first website
+  paused         Boolean            @default(false) // no new applicants and no new sales credited
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+}
+
+enum AffiliateStructure {
+  DIRECT // affiliates earn on their own sales only
+  NESTED // affiliates recruit sub-affiliates and earn a share of their sales (real-estate style)
+}
+
+enum Attribution {
+  LAST_CLICK // the latest affiliate link a visitor used gets the sale
+  FIRST_CLICK // the first one within the cookie window keeps it
+}
+
+// ---------------------------------------------------------------- AFFILIATES (people, sales, payouts)
+
+enum AffiliateStatus {
+  PENDING // applied, waiting for the store
+  ACTIVE
+  PAUSED // earns nothing while paused; link clicks still counted
+  REMOVED
+  REJECTED
+}
+
+/**
+ * A person promoting one store. The same email can promote many stores (one row each).
+ * The upline is fixed at joining: parentId, and ancestorIds (nearest first) for fast lookups.
+ */
+model Affiliate {
+  id              String          @id @default(cuid())
+  merchantId      String
+  merchant        Merchant        @relation(fields: [merchantId], references: [id])
+  email           String
+  name            String
+  phone           String?
+  code            String // in links: ?ref=<code>, unique per store
+  status          AffiliateStatus @default(PENDING)
+  parentId        String?
+  parent          Affiliate?      @relation("AffiliateTree", fields: [parentId], references: [id])
+  children        Affiliate[]     @relation("AffiliateTree")
+  ancestorIds     String[]        @default([]) // upline, nearest first
+  depth           Int             @default(0) // 0 = joined directly with the store
+  promoteWhere    String?
+  note            String? // the store's private note
+  commissionBps   Int? // own rate for their direct sales (PERCENT programs)
+  commissionKobo  BigInt? // own amount for their direct sales (FIXED programs)
+  bankCode        String?
+  bankName        String?
+  accountNumber   String?
+  accountName     String?
+  recipientTest   String? // Paystack transfer recipient on the store's account
+  recipientLive   String?
+  emailVerifiedAt DateTime?
+  approvedAt      DateTime?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  clicks      AffiliateClick[]
+  coupons     AffiliateCoupon[]
+  referrals   Referral[]
+  commissions Commission[]
+  payoutItems AffiliatePayoutItem[]
+
+  @@unique([merchantId, code])
+  @@unique([merchantId, email])
+  @@index([merchantId, status])
+  @@index([parentId])
+  @@index([email])
+}
+
+model AffiliateClick {
+  id          String    @id @default(cuid())
+  merchantId  String
+  affiliateId String
+  affiliate   Affiliate @relation(fields: [affiliateId], references: [id])
+  mode        Mode
+  visitorId   String // random id the script keeps on the visitor's device
+  landingUrl  String?
+  ipHash      String?
+  createdAt   DateTime  @default(now())
+
+  @@index([affiliateId, createdAt])
+  @@index([merchantId, mode, createdAt])
+}
+
+/**
+ * A coupon code that credits an affiliate (e.g. TUNDE10). The discount itself lives in the store's
+ * own checkout; PennyVault only knows which affiliate a code belongs to. Stored upper-case.
+ */
+model AffiliateCoupon {
+  id          String    @id @default(cuid())
+  merchantId  String
+  affiliateId String
+  affiliate   Affiliate @relation(fields: [affiliateId], references: [id])
+  code        String
+  discount    String? // what the buyer gets, shown to the affiliate, e.g. "10% off"
+  active      Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([merchantId, code])
+  @@index([affiliateId])
+}
+
+enum ReferralSource {
+  API // the store's server, with its secret key
+  BROWSER // PennyVault.track() on the thank-you page: waits for the store's approval
+  MANUAL // typed in on the dashboard
+}
+
+enum ReferralStatus {
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+  REFUNDED // fully refunded (a part refund stays APPROVED with refundedKobo)
+}
+
+/**
+ * A sale an affiliate brought in. Commissions for every earning level hang off it.
+ */
+model Referral {
+  id            String         @id @default(cuid())
+  merchantId    String
+  merchant      Merchant       @relation(fields: [merchantId], references: [id])
+  mode          Mode
+  affiliateId   String
+  affiliate     Affiliate      @relation(fields: [affiliateId], references: [id])
+  source        ReferralSource
+  status        ReferralStatus
+  orderRef      String // the store's order number
+  amountKobo    BigInt
+  refundedKobo  BigInt         @default(0)
+  currency      String
+  customerEmail String?
+  clickId       String?
+  couponCode    String? // the affiliate's coupon the buyer used, if that is how the sale was credited
+  flag          String? // why it looks odd, e.g. self_referral
+  note          String?
+  occurredAt    DateTime
+  reviewedAt    DateTime?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  commissions Commission[]
+
+  @@unique([merchantId, mode, orderRef])
+  @@index([merchantId, mode, status, occurredAt])
+  @@index([affiliateId, occurredAt])
+}
+
+enum CommissionStatus {
+  HELD // waiting out the hold days
+  AVAILABLE // can go into the next payout
+  IN_PAYOUT
+  PAID
+  CANCELLED
+}
+
+/**
+ * What one affiliate earns from one sale at one level (1 = they made the sale, 2 = their upline...).
+ * A refund after payment adds a negative row (adjustsId) that the next payout takes off.
+ */
+model Commission {
+  id           String               @id @default(cuid())
+  merchantId   String
+  mode         Mode
+  referralId   String
+  referral     Referral             @relation(fields: [referralId], references: [id])
+  affiliateId  String
+  affiliate    Affiliate            @relation(fields: [affiliateId], references: [id])
+  level        Int
+  amountKobo   BigInt
+  currency     String
+  status       CommissionStatus
+  availableAt  DateTime
+  adjustsId    String?
+  payoutItemId String?
+  payoutItem   AffiliatePayoutItem? @relation(fields: [payoutItemId], references: [id])
+  createdAt    DateTime             @default(now())
+  updatedAt    DateTime             @updatedAt
+
+  @@index([affiliateId, status])
+  @@index([merchantId, mode, status, availableAt])
+  @@index([referralId])
+}
+
+enum PayoutMethod {
+  PAYSTACK // transfers from the store's own Paystack balance
+  MANUAL // the store paid from its bank and marked it paid
+}
+
+enum PayoutStatus {
+  DRAFT // waiting for the store to review
+  PROCESSING // transfers sent, waiting for results
+  PAID
+  PARTLY_PAID // some lines failed (they go back to available)
+  CANCELLED
+}
+
+enum PayoutItemStatus {
+  PENDING
+  SENDING
+  PAID
+  FAILED
+  REMOVED // the store took it out of this batch
+}
+
+model AffiliatePayout {
+  id          String        @id @default(cuid())
+  merchantId  String
+  merchant    Merchant      @relation(fields: [merchantId], references: [id])
+  mode        Mode
+  currency    String
+  periodEnd   DateTime      @db.Date
+  status      PayoutStatus  @default(DRAFT)
+  method      PayoutMethod?
+  totalKobo   BigInt        @default(0)
+  createdById String?
+  paidById    String?
+  paidAt      DateTime?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  items AffiliatePayoutItem[]
+
+  @@index([merchantId, mode, status])
+}
+
+model AffiliatePayoutItem {
+  id            String           @id @default(cuid())
+  payoutId      String
+  payout        AffiliatePayout  @relation(fields: [payoutId], references: [id])
+  affiliateId   String
+  affiliate     Affiliate        @relation(fields: [affiliateId], references: [id])
+  amountKobo    BigInt
+  status        PayoutItemStatus @default(PENDING)
+  reference     String           @unique
+  transferCode  String?
+  bankName      String?
+  accountNumber String?
+  accountName   String?
+  failureReason String?
+  paidAt        DateTime?
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+
+  commissions Commission[]
+
+  @@index([payoutId])
+  @@index([affiliateId])
+}
+
+/**
+ * The store's own Paystack secret key, for paying its affiliates from its own balance.
+ */
+model MerchantPaystackLink {
+  id         String   @id @default(cuid())
+  merchantId String
+  merchant   Merchant @relation(fields: [merchantId], references: [id])
+  mode       Mode
+  secretEnc  String // encrypted (lib/crypto)
+  last4      String
+  checkedAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([merchantId, mode])
+}
+
+// ---------------------------------------------------------------- SUBSCRIPTIONS (PennyVault billing)
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE // a charge failed; the product pauses after the grace days
+  CANCELLED
+}
+
+/**
+ * A store's subscription to a product (only billed when staff switch that product to Subscription).
+ */
+model Subscription {
+  id               String             @id @default(cuid())
+  merchantId       String
+  merchant         Merchant           @relation(fields: [merchantId], references: [id])
+  product          String // affiliates
+  status           SubscriptionStatus
+  currency         String
+  amountKobo       BigInt
+  trialEndsAt      DateTime?
+  currentPeriodEnd DateTime?
+  authorizationEnc String? // the saved card's Paystack authorization (encrypted)
+  cardLast4        String?
+  cardBrand        String?
+  billingEmail     String?
+  pastDueSince     DateTime?
+  cancelledAt      DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  invoices SubscriptionInvoice[]
+
+  @@unique([merchantId, product])
+  @@index([status, currentPeriodEnd])
+}
+
+enum InvoiceStatus {
+  PENDING
+  PAID
+  FAILED
+}
+
+model SubscriptionInvoice {
+  id             String        @id @default(cuid())
+  subscriptionId String
+  subscription   Subscription  @relation(fields: [subscriptionId], references: [id])
+  amountKobo     BigInt
+  currency       String
+  periodStart    DateTime
+  periodEnd      DateTime
+  status         InvoiceStatus @default(PENDING)
+  reference      String        @unique
+  attempts       Int           @default(0)
+  failureReason  String?
+  paidAt         DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@index([subscriptionId, createdAt])
 }
 
 // ---------------------------------------------------------------- HARJOTA (profit and loss workspace)

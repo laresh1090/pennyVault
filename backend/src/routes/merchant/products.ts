@@ -7,13 +7,15 @@ import { badRequest } from '../../lib/errors';
 import { audit } from '../../lib/audit';
 import { emailSchema, minorUnits, type ProductKey } from '../../lib/validate';
 import { publicMerchant } from '../../services/views';
+import { MAX_LEVELS, MAX_TOTAL_BPS, rateIssues } from '../../services/affiliate-math';
+import { onAllowedSite } from '../../lib/safe-fetch';
 
 /**
  * Per-product setup, used by the onboarding wizard (one step per product) and later by
  * the dashboard settings pages. Saving a product's settings marks its setup as done.
  *
  *   GET / PUT  /v1/merchant/rules              Installments: plan lengths, markup, first payment, fees, release
- *   GET / PUT  /v1/merchant/affiliates/program Affiliates: commission, approval, payouts
+ *   GET / PUT  /v1/merchant/affiliates/program Affiliates: commission, direct or nested levels, approval, payouts
  *   GET / PUT  /v1/merchant/harjota/setup      Harjota: outlets, cost categories, weekly report
  *
  * Every PUT answers { settings, merchant } so the client gets the new onboarding status too.
@@ -139,16 +141,27 @@ r.get('/affiliates/program', can('read'), async (req, res) => {
 r.put('/affiliates/program', can('settings'), async (req, res) => {
   const { merchant, user } = merchantCtx(req);
   assertEnabled(merchant, 'affiliates');
+  const kobo = z.number().int().min(0).max(1_000_000_000); // up to ₦10m
   const body = z
     .object({
       programName: z.string().trim().min(2, 'Give your program a name').max(80),
       commissionType: z.enum(['PERCENT', 'FIXED', 'PER_INSTALLMENT']),
-      commissionBps: z.number().int().min(0).max(5_000).default(0), // up to 50%
-      commissionKobo: z.number().int().min(0).max(1_000_000_000).default(0), // up to ₦10m per sale
+      commissionBps: z.number().int().min(0).max(MAX_TOTAL_BPS).default(0), // up to 50%
+      commissionKobo: kobo.default(0),
       approval: z.enum(['MANUAL', 'AUTO']),
       payoutSchedule: z.enum(['WEEKLY', 'MONTHLY']),
       holdDays: z.number().int().min(0).max(90),
       cookieDays: z.number().int().min(1).max(365),
+      // direct (only the seller earns) or nested (their upline earns too, real-estate style)
+      structure: z.enum(['DIRECT', 'NESTED']).default('DIRECT'),
+      levels: z.number().int().min(1).max(MAX_LEVELS).default(1),
+      levelBps: z.array(z.number().int().min(0).max(MAX_TOTAL_BPS)).max(MAX_LEVELS - 1).default([]),
+      levelKobo: z.array(kobo).max(MAX_LEVELS - 1).default([]),
+      attribution: z.enum(['LAST_CLICK', 'FIRST_CLICK']).default('LAST_CLICK'),
+      minPayoutKobo: kobo.default(0),
+      terms: z.string().trim().max(5_000).nullish(),
+      landingUrl: z.string().trim().url('Enter a full web address, e.g. https://yourshop.com').max(500).nullish(),
+      paused: z.boolean().default(false),
     })
     .superRefine((b, ctx) => {
       if (b.commissionType === 'FIXED' && b.commissionKobo <= 0) {
@@ -157,22 +170,44 @@ r.put('/affiliates/program', can('settings'), async (req, res) => {
       if (b.commissionType !== 'FIXED' && b.commissionBps <= 0) {
         ctx.addIssue({ code: 'custom', path: ['commissionBps'], message: 'Enter a commission percentage' });
       }
+      if (b.commissionType === 'PER_INSTALLMENT' && !merchant.enabledProducts.includes('installments')) {
+        ctx.addIssue({ code: 'custom', path: ['commissionType'], message: 'Commission per installment needs PennyVault Installments. Choose % of each sale.' });
+      }
+      const fixed = b.commissionType === 'FIXED';
+      const issues = rateIssues({ ...b, commissionKobo: BigInt(b.commissionKobo), levelKobo: b.levelKobo.map(BigInt) });
+      for (const [field, message] of Object.entries(issues)) {
+        ctx.addIssue({ code: 'custom', path: [field === 'levelRates' ? (fixed ? 'levelKobo' : 'levelBps') : field], message });
+      }
+      if (b.landingUrl && !/^https?:\/\//i.test(b.landingUrl)) {
+        ctx.addIssue({ code: 'custom', path: ['landingUrl'], message: 'Enter a web address starting with https://' });
+      } else if (b.landingUrl && !onAllowedSite(b.landingUrl, merchant.allowedDomains)) {
+        ctx.addIssue({ code: 'custom', path: ['landingUrl'], message: 'Use a page on one of your websites (Settings → Integration).' });
+      }
     })
     .parse(req.body);
 
+  const fixed = body.commissionType === 'FIXED';
+  const nested = body.structure === 'NESTED';
   const data = {
     ...body,
-    // keep only the field that applies to the chosen type
-    commissionBps: body.commissionType === 'FIXED' ? 0 : body.commissionBps,
-    commissionKobo: BigInt(body.commissionType === 'FIXED' ? body.commissionKobo : 0),
+    // keep only the fields that apply to the chosen type and structure
+    commissionBps: fixed ? 0 : body.commissionBps,
+    commissionKobo: BigInt(fixed ? body.commissionKobo : 0),
+    levels: nested ? body.levels : 1,
+    levelBps: nested && !fixed ? body.levelBps : [],
+    levelKobo: nested && fixed ? body.levelKobo.map(BigInt) : [],
+    minPayoutKobo: BigInt(body.minPayoutKobo),
+    terms: body.terms || null,
+    landingUrl: body.landingUrl || null,
   };
+  const before = await db.affiliateProgram.findUnique({ where: { merchantId: merchant.id } });
   const settings = await db.affiliateProgram.upsert({
     where: { merchantId: merchant.id },
     create: { merchantId: merchant.id, ...data },
     update: data,
   });
   const updated = await markSetupDone(merchant, 'affiliates');
-  await audit({ actorType: 'MERCHANT_USER', actorId: user.id, merchantId: merchant.id, action: 'merchant.affiliates.program.update', after: settings, ip: req.ip });
+  await audit({ actorType: 'MERCHANT_USER', actorId: user.id, merchantId: merchant.id, action: 'merchant.affiliates.program.update', before, after: settings, ip: req.ip });
   res.json({ settings, merchant: publicMerchant(updated) });
 });
 
